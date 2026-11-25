@@ -1860,24 +1860,29 @@ download_results_tgcc <- function(){
 #############################Exécution de telemac 2D en séquentiel ou en parallèle############################################################
 #############################valable sur machines personnelles windows########################################################################
 
+resolve_telemac_win_path <- function(t_folder)
+{
+  t_win <- gsub("/", "\\\\", gsub('^"|"$', '', t_folder))
+  if (grepl(" ", t_win)) {
+    t_short <- utils::shortPathName(t_win)
+    if (!grepl(" ", t_short)) {
+      t_win <- t_short
+    } else {
+      # Fallback si les noms courts 8.3 sont désactivés sur le volume : jonction NTFS sans espace
+      junc_dir <- gsub("/", "\\\\", file.path(Sys.getenv("TEMP"), "Cartino2D_telemac_link"))
+      if (dir.exists(junc_dir)) system2("cmd", args = c("/c", "rmdir", shQuote(junc_dir)), stdout = FALSE, stderr = FALSE)
+      system2("cmd", args = c("/c", "mklink", "/J", shQuote(junc_dir), shQuote(t_win)), stdout = FALSE, stderr = FALSE)
+      if (dir.exists(junc_dir)) t_win <- junc_dir
+    }
+  }
+  return(t_win)
+}
+
 build_telemac_env_lines <- function(t_folder)
 {
-  t_win <- gsub("/", "\\\\", t_folder)
+  t_win <- resolve_telemac_win_path(t_folder)
   if (file.exists(file.path(t_folder, "env_openTELEMAC.bat"))) {
-    ext_bins <- list.dirs(file.path(t_folder, "external"), recursive = FALSE, full.names = TRUE)
-    ext_bins <- file.path(ext_bins, "bin")
-    ext_bins <- ext_bins[dir.exists(ext_bins)]
-    ext_bins_win <- paste(gsub("/", "\\\\", ext_bins), collapse = ";")
-    py_dirs <- list.dirs(file.path(t_folder, "external"), recursive = FALSE, full.names = TRUE)
-    py_dir <- py_dirs[grepl("python", basename(py_dirs), ignore.case = TRUE)][1]
-    py_win <- if (!is.na(py_dir)) gsub("/", "\\\\", py_dir) else paste0(t_win, "\\external\\python-3.12.10")
-    return(c(
-      paste0("SET HOMETEL=", t_win),
-      paste0("SET SYSTELCFG=", t_win, "\\systel.cfg"),
-      paste0("SET PYTHONHOME=", py_win),
-      paste0("SET PYTHONPATH=", t_win, "\\scripts\\python3"),
-      paste0("SET PATH=", t_win, "\\scripts;", t_win, "\\scripts\\python3;", py_win, ";", py_win, "\\Scripts;", ext_bins_win, ";", t_win, "\\bin;%PATH%")
-    ))
+    return(paste0("CALL ", t_win, "\\env_openTELEMAC.bat"))
   } else {
     return(paste0("CALL ", t_win, "\\configs\\pysource.bat"))
   }
@@ -1902,6 +1907,7 @@ batchfilescalar <- function()
   for (icas in 1:(length(cas_files))) {
     write(paste0("python %T2DEXEC% -s ", cas_files[icas]),file = batfile,append = TRUE)
   }
+  write("IF NOT DEFINED CARTINO2D_BATCH cmd /k", file = batfile, append = TRUE)
   
   
 }
@@ -1932,10 +1938,11 @@ batchfileparallel <- function()
   if (length(casfiles)>0)
   {
     # for (icas in 1:(length(cas_files)-1)) {
-    for (icas in 1:(length(cas_files))) {
-      write(paste0("python %T2DEXEC% ", cas_files[icas]," --ncsize=",nb_process, " -s"),file = batfile,append = TRUE)
+    for (icas in 1:(length(casfiles))) {
+      write(paste0("python %T2DEXEC% ", casfiles[icas]," --ncsize=",nb_process, " -s"),file = batfile,append = TRUE)
     }
   }
+  write("IF NOT DEFINED CARTINO2D_BATCH cmd /k", file = batfile, append = TRUE)
 }
 ## gfortran_tools: chemin gfortran interne à R ( à trouver en executant la commande Sys.getenv("PATH") ) exemple : "C:\\rtools42\\x86_64-w64-mingw32.static.posix\\bin;"
 
@@ -1964,6 +1971,8 @@ T2D_run <- function(batfile,execpath)
   # system(batfile)
   cat("\n")
   cat("calcul de ",batfile," - Ca peut etre long...\n")
+  Sys.setenv(CARTINO2D_BATCH = "1")
+  on.exit(Sys.unsetenv("CARTINO2D_BATCH"), add = TRUE)
   system(paste(batfile, " > NULL 2>&1"), intern = TRUE)
   
 }

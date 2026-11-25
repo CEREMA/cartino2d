@@ -185,7 +185,7 @@ Etape3_Cli=function()
         
         # gestion de la submersion marine
         # contour$SubMar= "H:/Cartino2D_SM/France/_SubMarine/SubMarPACA/BUFFER/C2DMer25_buffer.gpkg"
-        if (!is.null(contour$SubMar))
+        if (!is.null(contour$SubMar) && isTRUE(nchar(trimws(contour$SubMar)) > 0))
         {
           # Ajout de la submersion marine
           nomBufMer="H:/FILINO_Travail/00_SIGBase/DEPARTEMENT_Buf_pour_mer.shp"
@@ -241,14 +241,16 @@ Etape3_Cli=function()
           write(entete, file = nomCLliq, append=T)
           write("s m", file = nomCLliq, append=T)
           write(t(as.matrix(tabliq)), file = nomCLliq, ncolumns = length(SautCL), append=T)
+          
+          
+          # PRESCRIBED ELEVATIONS        =1;-9
+          # LIQUID BOUNDARIES FILE = CL.liq
+          # OPTION FOR LIQUID BOUNDARIES =1;1
+          # MAXIMUM NUMBER OF BOUNDARIES=800
+          # lines(tabMNT[indi[nbLiq],2],tabMNT[indi[nbLiq],3],'type'='p',col='red')
+          write.table(tab2, file=nomcli, row.names=FALSE, col.names=FALSE, sep=" ")
         }
-        
-        # PRESCRIBED ELEVATIONS        =1;-9
-        # LIQUID BOUNDARIES FILE = CL.liq
-        # OPTION FOR LIQUID BOUNDARIES =1;1
-        # MAXIMUM NUMBER OF BOUNDARIES=800
-        # lines(tabMNT[indi[nbLiq],2],tabMNT[indi[nbLiq],3],'type'='p',col='red')
-        write.table(tab2, file=nomcli, row.names=FALSE, col.names=FALSE, sep=" ")
+
       }
     }else{
       cat("FICHIER ",nomclipputil, " INTROUVABLE\n")
