@@ -66,6 +66,9 @@ Avant de commencer, assurez-vous :
   **Options d’installation** :
   - Choisissez l’option pour **tous les utilisateurs**.
   - Décochez l’option d’installation "classique" (pour inclure **pip**).
+  - Désactiver la limite de longueur de chemin (proposé à la fin de l'installation de python).
+  - Si la désactivation de la limite de la longueur de chemin n'est pas proposée, voici la commande pour le faire depuis cmd: 
+    - reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
 - **Vérifiez l’installation** :
   - Ouvrez une console DOS (`cmd`).
   - Tapez les commandes suivantes :
