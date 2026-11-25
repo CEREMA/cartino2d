@@ -47,7 +47,7 @@ for (izs in nlal)
   if (RelaXT<2 | RelaXT>7)
   {
     ChoixTIME_STEP = cbind(
-      paste0("Continuer - Pas_En_XY(",round(Pas_En_XY,1),"m)/TIME_STEP (",round(TIME_STEP,1),"s) => VitesseMax",round(RelaXT,1),"m/s"),
+      paste0("Continuer - Pas_En_XY(",round(as.numeric(Pas_En_XY),1),"m)/TIME_STEP (",round(TIME_STEP,1),"s) => VitesseMax",round(RelaXT,1),"m/s"),
       "Boom")
     titreChoixTIME_STEP="? valeur pas de temps"
     
