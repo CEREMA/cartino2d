@@ -494,6 +494,12 @@ Etape1_Exzeco = function(dsnlayer, contour, contour_int,Contoursanstrou,crs)
           LigContr = st_intersection(LigContr[n_int,], st_buffer(Contoursanstrou, contour$Cont2_Buf / 2))
           LigContr = st_collection_extract(LigContr, "LINESTRING")
           
+          # Export du vecteur avec tous les nouveaux champs
+          if (is.null(LigContr$fid)==F)
+          {LigContr=LigContr[,which(colnames(LigContr)!="fid")]}
+          
+          st_write(LigContr, dsn = file.path(dsnlayerC, "LigContr_Select.gpkg"), delete_dsn=T,delete_layer = T, quiet = T)
+          
           # Échantillonnage à 0.2m (Plus robuste que 0.1m)
           Simple2 = st_segmentize(st_simplify(LigContr, dTolerance = 0.05), 0.2)
           Simple2 = st_cast(Simple2, "LINESTRING")
