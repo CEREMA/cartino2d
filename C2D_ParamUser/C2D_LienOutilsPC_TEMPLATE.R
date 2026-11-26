@@ -14,17 +14,15 @@
 # ====================================================================================================================
 
 # --------------------------------------------------------------------------------------------------------------------
-# 1. PYTHON
+# 1. PYTHON (fourni directement par l'environnement TELEMAC, aucune installation séparée requise)
 # --------------------------------------------------------------------------------------------------------------------
-# Nom de commande (si présent dans le PATH Windows) ou chemin absolu vers python.exe
-Bug_python     <- "python"
 
 
 # --------------------------------------------------------------------------------------------------------------------
 # 2. GMSH (Mailleur d'éléments finis)
 # --------------------------------------------------------------------------------------------------------------------
 # Répertoire contenant le binaire gmsh.exe (recommandé sans espace, ex: sous C:\Cartino2D\)
-Bug_GMSH       <- "C:/Cartino2D/gmsh-4.15.2-Windows64"
+Bug_GMSH       <- file.path(chem_routine, "C2D", "_Cartino2D_PreRequis", "gmsh")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -39,10 +37,9 @@ qgis_process   <- "C:/Program Files/QGIS 3.44.9/bin/qgis_process-qgis-ltr.bat"
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# 4. PPUTILS (Routines de post-traitement et manipulation des fichiers Selafin Telemac)
+# 4. SCRIPTS PYTHON CARTINO2D (remplacement autonome de pputils via openTELEMAC)
 # --------------------------------------------------------------------------------------------------------------------
-# Répertoire racine des routines python PPutils adaptées par le Cerema
-chemin_pputils <- "C:/Cartino2D/pputils"
+# Intégrés directement dans C2D/scripts_py/ (aucune installation externe requise)
 
 
 # --------------------------------------------------------------------------------------------------------------------
