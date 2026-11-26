@@ -5,38 +5,40 @@
 # Travail PPutils autour de GMSH
 Etape2_PPutils_GMSH=function()
 {
-  setwd(chemin_pputils)
-  # réaliser maillage 2D avec GMSH, lancement par ligne de commande :
-  # cas ouverture gmsh
-  cmd=paste0(Bug_GMSH,"\\gmsh -2 ", paste0(dsnlayerC,"\\",nom_maillage,".geo"),
-             " -o ",
-             paste0(dsnlayerC,"\\",nom_maillage,".msh2"),
-             " -saveall")
-  print(cmd);system(cmd)
-  if (file.exists(paste0(dsnlayerC,"\\",nom_maillage,".msh2"))==F){cat("PPUTILS ne fonctionne pas");browser()}
-  
-  # convertir fichier msh en ADCIRC
-  cmd=paste0(Bug_python," gmsh2adcirc.py -i ", paste0(dsnlayerC,"\\",nom_maillage,".msh2"),
-             " -o ",
-             paste0(dsnlayerC,"\\",nom_maillage,".grd"))
-  print(cmd);system(cmd)
-  if (file.exists(paste0(dsnlayerC,"\\",nom_maillage,".grd"))==F){cat("PPUTILS ne fonctionne pas");browser()}
-  
-  # Interpolation CN/Strickler
-  
-  for (nom_Rast in cbind(nom_MNT,"CN","Friction"))
-  {
-    cat(nom_Rast,"\n")
-    if (file.exists(paste0(dsnlayerC,"/",nom_Rast,".csv"))==T)
-    {
-      cmd=paste0(Bug_python," interp_from_pts.py -p ", paste0(dsnlayerC,"/",nom_Rast,".csv"),
-                 " -m ",
-                 paste0(dsnlayerC,"\\",nom_maillage,".grd"),
-                 " -o ",
-                 paste0(dsnlayerC,"\\",nom_maillage,"_",nom_Rast,".grd"),
-                 " -n ",as.character(contour$NINTERPMNT))
-      print(cmd);system(cmd)
-      if (file.exists(paste0(dsnlayerC,"\\",nom_maillage,"_",nom_Rast,".grd"))==F){cat(nom_Rast," PPUTILS ne fonctionne pas");browser()}
+  py_dir <- gsub("/", "\\\\", file.path(chem_routine, "C2D", "scripts_py"))
+  gmsh_exe <- gsub("/", "\\\\", file.path(Bug_GMSH, "gmsh"))
+  geo_rel <- paste0(nom_maillage, ".geo")
+  msh_rel <- paste0(nom_maillage, ".msh2")
+  grd_rel <- paste0(nom_maillage, ".grd")
+
+  py_cmds <- c(
+    paste0(shQuote(gmsh_exe), " -2 ", geo_rel, " -o ", msh_rel, " -saveall"),
+    paste0("if not exist ", msh_rel, " exit /b 1"),
+    paste0("python ", shQuote(file.path(py_dir, "msh_to_grd.py")), " -i ", msh_rel, " -o ", grd_rel),
+    paste0("if not exist ", grd_rel, " exit /b 1")
+  )
+
+  for (nom_Rast in cbind(nom_MNT, "CN", "Friction")) {
+    if (file.exists(file.path(dsnlayerC, paste0(nom_Rast, ".csv")))) {
+      out_grd <- paste0(nom_maillage, "_", nom_Rast, ".grd")
+      py_cmds <- c(
+        py_cmds,
+        paste0("python ", shQuote(file.path(py_dir, "interp_pts_to_grd.py")),
+               " -p ", nom_Rast, ".csv -m ", grd_rel, " -o ", out_grd,
+               " -n ", as.character(contour$NINTERPMNT)),
+        paste0("if not exist ", out_grd, " exit /b 1")
+      )
+    }
+  }
+
+  bat_mesh <- file.path(dsnlayerC, "run_etape2_mesh.bat")
+  run_telemac_py_bat(bat_mesh, py_cmds)
+  if (!file.exists(file.path(dsnlayerC, msh_rel))) { cat("GMSH ne fonctionne pas"); browser() }
+  if (!file.exists(file.path(dsnlayerC, grd_rel))) { cat("msh_to_grd ne fonctionne pas"); browser() }
+  for (nom_Rast in cbind(nom_MNT, "CN", "Friction")) {
+    if (file.exists(file.path(dsnlayerC, paste0(nom_Rast, ".csv"))) &&
+        !file.exists(file.path(dsnlayerC, paste0(nom_maillage, "_", nom_Rast, ".grd")))) {
+      cat(nom_Rast, " interp_pts_to_grd ne fonctionne pas"); browser()
     }
   }
 }
@@ -790,15 +792,14 @@ Etape2_Fr_CN_SLF=function()
       nomCN100cli=paste0(dsnlayerC,"\\",nom_Telemac,"_CN100.cli")
       if (file.Exists(nomCN100cli)==T){unlink(nomCN100cli)}
       
-      setwd(chemin_pputils)
-      cmd=paste0(Bug_python," append_adcirc_cerema.py -b ", paste0(dsnlayerC,"\\",nom_maillage,"_",nom_MNT,".grd"),
-                 " -f ",
-                 paste0(dsnlayerC,"\\",nom_maillage,"_friction.grd"),
-                 " -c ",
-                 paste0(dsnlayerC,"\\",nom_maillage,"_CN100.grd"),
-                 " -p single -o ",
-                 paste0(dsnlayerC,"\\",nom_Telemac,"_CN100.slf"))
-      print(cmd);system(cmd)
+      py_dir <- gsub("/", "\\\\", file.path(chem_routine, "C2D", "scripts_py"))
+      cmd_cn100 <- paste0("python ", shQuote(file.path(py_dir, "build_selafin.py")),
+                          " -b ", nom_maillage, "_", nom_MNT, ".grd",
+                          " -f ", nom_maillage, "_friction.grd",
+                          " -c ", nom_maillage, "_CN100.grd",
+                          " -p single -o ", nom_Telemac, "_CN100.slf")
+      print(cmd_cn100)
+      run_telemac_py_bat(file.path(dsnlayerC, "run_etape2_slf_cn100.bat"), cmd_cn100)
       if (file.exists(paste0(dsnlayerC,"\\",nom_Telemac,"_CN100.slf"))==F){cat(paste0(dsnlayerC,"\\",nom_Telemac,"_CN100.slf")," PPUTILS ne fonctionne pas");browser()}
       if (file.exists(paste0(dsnlayerC,"\\",nom_Telemac,"_CN100.cli"))==F){cat(paste0(dsnlayerC,"\\",nom_Telemac,"_CN100.cli")," PPUTILS ne fonctionne pas");browser()}
       
@@ -809,17 +810,14 @@ Etape2_Fr_CN_SLF=function()
   if (file.exists(paste0(dsnlayerC,"\\",nom_Telemac,"_pputil.cli"))==T){unlink(paste0(dsnlayerC,"\\",nom_Telemac,"_pputil.cli"))}
   if (file.exists(paste0(dsnlayerC,"\\",nom_Telemac,".cli"))==T){unlink(paste0(dsnlayerC,"\\",nom_Telemac,".cli"))}
   
-  setwd(chemin_pputils)
-  # On indique explicitement à Python où se trouve le dossier racine de pputils
-  Sys.setenv(PPUTILS = chemin_pputils)
-  cmd=paste0(Bug_python," append_adcirc_cerema.py -b ", paste0(dsnlayerC,"\\",nom_maillage,"_",nom_MNT,".grd"),
-             " -f ",
-             paste0(dsnlayerC,"\\",nom_maillage,"_friction.grd"),
-             " -c ",
-             paste0(dsnlayerC,"\\",nom_maillage,"_CN.grd"),
-             " -p single -o ",
-             paste0(dsnlayerC,"\\",nom_Telemac,".slf"))
-  print(cmd);system(cmd)
+  py_dir <- gsub("/", "\\\\", file.path(chem_routine, "C2D", "scripts_py"))
+  cmd_slf <- paste0("python ", shQuote(file.path(py_dir, "build_selafin.py")),
+                    " -b ", nom_maillage, "_", nom_MNT, ".grd",
+                    " -f ", nom_maillage, "_friction.grd",
+                    " -c ", nom_maillage, "_CN.grd",
+                    " -p single -o ", nom_Telemac, ".slf")
+  print(cmd_slf)
+  run_telemac_py_bat(file.path(dsnlayerC, "run_etape2_slf.bat"), cmd_slf)
   if (file.exists(paste0(dsnlayerC,"\\",nom_Telemac,".slf"))==F){cat(paste0(dsnlayerC,"\\",nom_Telemac,".slf")," PPUTILS ne fonctionne pas");browser()}
   if (file.exists(paste0(dsnlayerC,"\\",nom_Telemac,".cli"))==F){cat(paste0(dsnlayerC,"\\",nom_Telemac,".cli")," PPUTILS ne fonctionne pas");browser()}
   

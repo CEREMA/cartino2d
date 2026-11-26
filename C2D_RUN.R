@@ -77,7 +77,7 @@ fun_check_exist =
 fun_check_exist(Bug_GMSH,1)
 fun_check_exist(OSGeo4W_path,1)
 fun_check_exist(qgis_process,1)
-fun_check_exist(chemin_pputils,1)
+fun_check_exist(file.path(chem_routine, "C2D", "scripts_py"),1)
 fun_check_exist(telemac_folder,1)
 # Détection et annonce de la version TELEMAC depuis le chemin telemac_folder
 if (exists("telemac_folder") && grepl("9\\.1|v91|v9p1|9\\.1\\.0", as.character(telemac_folder), ignore.case = TRUE)) {

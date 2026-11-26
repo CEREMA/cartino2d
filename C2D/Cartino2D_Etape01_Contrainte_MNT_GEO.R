@@ -1173,21 +1173,29 @@ Etape1_MNT = function(dsnlayerC,
   if (is.na(as.numeric(contour$Exzeco))==T)
   {
     #############################################################################
-    ################ PPUTILS #####################################################
+    ################ EXPORT CONTOUR CSV (sans pputils) ##########################
     #############################################################################
-    cat(nomcontour, " ---- Export du contouravec PPutils\n")
-    # export du contour en csv
-    setwd(chemin_pputils)
-    #Modif 20210819 Bug_python au lieu Bug_python
-    cmd = paste0(
-      Bug_python,
-      " shp2csv.py -i ",
-      paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".shp"),
-      " -o ",
-      paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv")
-    )
-    print(cmd);system(cmd)
-    if (file.exists(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv"))==F){cat("PPUTILS ne fonctionne pas");browser()}
+    cat(nomcontour, " ---- Export du contour en CSV (R/sf)\n")
+    shp_tmp <- sf::st_read(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".shp"), quiet = TRUE)
+    attrs_tmp <- sf::st_drop_geometry(shp_tmp)
+    csv_lines <- character(0)
+    nodes_lines <- character(0)
+    for (i_feat in seq_len(nrow(shp_tmp))) {
+      xy_mat <- sf::st_coordinates(sf::st_geometry(shp_tmp)[i_feat])[, 1:2, drop = FALSE]
+      xy_str <- paste0(formatC(xy_mat[, 1], format = "f", digits = 1), ",",
+                       formatC(xy_mat[, 2], format = "f", digits = 1))
+      if (ncol(attrs_tmp) > 0) {
+        attr_str <- paste(as.character(unlist(attrs_tmp[i_feat, ])), collapse = ",")
+        csv_lines <- c(csv_lines, paste0(i_feat - 1, ",", xy_str, ",", attr_str))
+        nodes_lines <- c(nodes_lines, paste0(xy_str, ",", attr_str))
+      } else {
+        csv_lines <- c(csv_lines, paste0(i_feat - 1, ",", xy_str))
+        nodes_lines <- c(nodes_lines, paste0(xy_str, ",0.0"))
+      }
+    }
+    writeLines(csv_lines, paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv"))
+    writeLines(nodes_lines, paste0(dsnlayerC, "\\", nom_STEP1_Contour, "_nodes.csv"))
+    if (file.exists(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv"))==F){cat("Export CSV contour échoué");browser()}
   }
   
 }
@@ -1228,8 +1236,6 @@ Etape1_GEO = function(dsnlayerC, Exz_Pts)
     col.names = FALSE,
     sep = ","
   )
-  
-  setwd(chemin_pputils)
   
   setwd(dsnlayerC)
   nom_geo = paste0(nom_maillage, ".geo")
