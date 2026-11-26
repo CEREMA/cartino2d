@@ -55,7 +55,7 @@ Buf_et_Coup = function(dsnlayerC,
   Exz = st_collection_extract(Exz, "LINESTRING")
   st_write(
     Exz,
-    dsn = file.path(dsnlayerC, paste0(nomsortie, ".shp")),
+    dsn = file.path(dsnlayerC, paste0(nomsortie, ".gpkg")),
     layer = nomsortie,
     delete_layer = T,
     quiet = T

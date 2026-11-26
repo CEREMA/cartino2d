@@ -38,12 +38,15 @@ Etape3_Cli=function()
                       "geometry" =st_sfc(st_point(c(tabMNT[x,2],tabMNT[x,3])),dim="XY"),crs=EPSG)
       }
       Gagne = do.call(rbind, Res) 
-      st_write(Gagne,file.path(dsnlayerC,"Frontiere.shp"), delete_layer=T, quiet=T)
+      # st_write(Gagne,file.path(dsnlayerC,"Frontiere.shp"), delete_layer=T, quiet=T)
+      st_write(Gagne,file.path(dsnlayerC,"Frontiere.gpkg") , delete_dsn=T, delete_layer=T, quiet=T)
+     
     }
     
     Frontiere=st_sf(data.frame(Type="Frontiere",
                                "geometry" =st_sfc(st_linestring(as.matrix(na.omit(tabMNT[indi,2:3])),dim="XY"))))
-    st_write(Frontiere,file.path(dsnlayerC,"Frontiere.shp"), delete_layer=T, quiet=T) #Nabil : pourquoi est ce une ligne ?
+    # st_write(Frontiere,file.path(dsnlayerC,"Frontiere.shp"), delete_layer=T, quiet=T) #Nabil : pourquoi est ce une ligne ?
+    st_write(Frontiere,file.path(dsnlayerC,"Frontiere.gpkg"), delete_dsn=T, delete_layer=T, quiet=T)
     
     # Modification conditions limites
     nomclipputil=paste0(dsnlayerC,"\\",nom_Telemac,"_pputil.cli")
@@ -167,7 +170,8 @@ Etape3_Cli=function()
       Sortie$Manuel=NA_integer_;Sortie$Manuel=0
       Sortie$NOM=contour$NOM
       
-      st_write(Sortie,file.path(dsnlayerC,"FrontiereSortie.shp"), delete_layer=T, quiet=T)
+      # st_write(Sortie,file.path(dsnlayerC,"FrontiereSortie.shp"), delete_layer=T, quiet=T)
+      st_write(Sortie,file.path(dsnlayerC,"FrontiereSortie.gpkg"), delete_dsn=T,delete_layer=T, quiet=T)
       # Ancienne méthode
       # Sortie=st_sf(data.frame(Type="FrontiereSortie",
       #                         "geometry" =st_sfc(st_linestring(as.matrix(tabMNT[indi[nbLiq],2:3]),dim="XY"))))
