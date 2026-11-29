@@ -352,7 +352,7 @@ preparation_cluster <- function(){
     file.copy(from = listeliq,to = dir_copy_case,overwrite = TRUE,recursive = TRUE)
   }
   
-  if(file.exists(file.path(dir_from,"OuvHydrau_Select.shp"))){
+  if(file.exists(file.path(dir_from,"OuvHydrau_Select.gpkg"))){
     source_files <- list.files(dir_from,pattern = ".txt",full.names = TRUE)
     fichiers_trouves <- grep("OuvHydrau_Select", source_files, value = TRUE)
     file.copy(from = fichiers_trouves,to = dir_copy_case,overwrite = TRUE,recursive = TRUE)

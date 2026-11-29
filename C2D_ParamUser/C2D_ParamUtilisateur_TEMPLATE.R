@@ -78,6 +78,9 @@ abaques         <- TRUE
 # FALSE = Pas de vérification bloquante
 OH_verif        <- TRUE
 
+# Profondeur de creusement des entonnoirs aux extrémités des buses (m, 25 par défaut, 0 pour désactiver)
+CreusementBuses <- 25
+
 # Parallélisation dédiée au calcul des abaques de buses :
 num_cores_sim_abaques <- 40   # Nombre de cœurs CPU pour la génération des courbes de tarage par simulation
 ncore_buse_abaques    <- 2    # Nombre de cœurs pour paralléliser la boucle sur l'ensemble des buses (1 = séquentiel, >=2 = parallèle)

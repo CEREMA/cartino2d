@@ -828,10 +828,9 @@ Etape2_Fr_CN_SLF=function()
   file.copy(nomcli,paste0(dsnlayerC,"\\",nom_Telemac,"_pputil.cli"),overwrite = T)
   
   # Gestion des ouvrages
-  if (file.exists(file.path(dsnlayerC,"OuvHydrau_Select.shp"))==TRUE)
+  if (file.exists(file.path(dsnlayerC,"OuvHydrau_Select.gpkg"))==TRUE)
   {
-    OuvHydrau=st_read(dsn = dsnlayerC,
-                      layer = "OuvHydrau_Select")
+    OuvHydrau=st_read(file.path(dsnlayerC,"OuvHydrau_Select.gpkg"), quiet = TRUE)
     
     # Récupération des entrées et sorties
     Res_Pts=do.call(rbind,lapply(1:dim(OuvHydrau)[1],function(x) {cbind(st_coordinates(OuvHydrau[x,])[c(1,dim(st_coordinates(OuvHydrau[x,]))[1]),1:2],x,rbind(1,2))}))
@@ -858,7 +857,7 @@ Etape2_Fr_CN_SLF=function()
       OuvHydrau[Res_Pts[ib,3],paste0("I",Res_Pts[ib,4])]=num
     }
     
-    st_write(OuvHydrau,dsn=file.path(dsnlayerC,"OuvHydrau_Select.shp"), delete_layer=T, quiet=T)
+    c2d_write_gpkg(OuvHydrau, file.path(dsnlayerC,"OuvHydrau_Select.gpkg"), "OuvHydrau_Select")
     
     # Export du fichier bridge
     zzOH=paste0(file.path(dsnlayerC,"OuvHydrau_Select.txt"))

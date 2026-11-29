@@ -51,7 +51,7 @@ Etape10_PostTelemacGrass=function()
         }
         if (file.exists(paste0(dsnlayerC,"\\",nomres,"_",extsortieASC[length(extsortieASC)],".gpkg"))==FALSE)
         { 
-          cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul,".shp"))," output=",nom_STEP2_Zone_Valid_Calcul)
+          cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul,".gpkg"))," output=",nom_STEP2_Zone_Valid_Calcul)
           print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
           
           
@@ -71,7 +71,7 @@ Etape10_PostTelemacGrass=function()
             
             if(!(is.na(contour$SourceDeb) | nchar(contour$SourceDeb)==0))
             {
-              contour_valide <- st_read(file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul,".shp")))
+              contour_valide <- st_read(file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul,".gpkg")))
               
               contour_valide <- st_buffer(contour_valide,-(as.numeric(contour$Exzeco)/4))
               
@@ -212,10 +212,15 @@ Etape10_PostTelemacGrass=function()
               print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
             }
             # =========================================================================
-            # CORRECTION ANTI-TROUS SUR BOTTOM_M (SI OUVRAGES PRESENTS)
+            # CORRECTION ANTI-TROUS SUR BOTTOM_M (SI OUVRAGES PRESENTS ET CREUSEMENT != 0)
             # =========================================================================
-            if (extsortieASC[iparam] == "Bottom_m") {
-              shp_oh_path = file.path(dsnlayerC, "OuvHydrau_PtDebFin.shp")
+            creusement_val <- if (exists("CreusementBuses") && !is.null(CreusementBuses) && !is.na(CreusementBuses)) {
+              as.numeric(CreusementBuses)
+            } else {
+              25
+            }
+            if (extsortieASC[iparam] == "Bottom_m" && creusement_val != 0) {
+              shp_oh_path = file.path(dsnlayerC, "OuvHydrau_PtDebFin.gpkg")
               
               # Chercher le fichier VRT du MNT naturel (nom_MNT.vrt ou MNT.vrt)
               mnt_ref_file = file.path(dsnlayerC, paste0(nom_MNT, ".vrt"))
@@ -224,16 +229,16 @@ Etape10_PostTelemacGrass=function()
               }
               
               if (file.exists(shp_oh_path) && file.exists(mnt_ref_file)) {
-                cat("[Anti-Trous] Correction du Bottom_m aux ouvrages hydrauliques (+25m seuil)...\n")
+                cat(paste0("[Anti-Trous] Correction du Bottom_m aux ouvrages hydrauliques (+", creusement_val, "m seuil)...\n"))
                 
-                # 1. Buffer de 2 * Exz1_Dx et ajout de 25m au champ Z
+                # 1. Buffer de 2 * Exz1_Dx et ajout de CreusementBuses au champ Z
                 buf_dist = 2 * as.numeric(contour$Exz1_Dx)
                 oh_pts = sf::st_read(shp_oh_path, quiet = TRUE)
-                oh_pts$Z_seuil = as.numeric(oh_pts$Z) + 25.0 # <--- AJOUT DES 25 METRES ICI
+                oh_pts$Z_seuil = as.numeric(oh_pts$Z) + creusement_val # <--- AJOUT DU CREUSEMENT ICI
                 oh_buf = sf::st_buffer(oh_pts, dist = buf_dist)
                 
-                shp_buf_tmp = file.path(dsnlayerC, "OuvHydrau_PtDebFin_buf.shp")
-                sf::st_write(oh_buf, shp_buf_tmp, delete_layer = TRUE, quiet = TRUE)
+                shp_buf_tmp = file.path(dsnlayerC, "OuvHydrau_PtDebFin_buf.gpkg")
+                c2d_write_gpkg(oh_buf, shp_buf_tmp, "OuvHydrau_PtDebFin_buf")
                 
                 # 2. Import et rastérisation de Z_seuil dans GRASS
                 cmd = paste0("v.in.ogr -o --quiet --overwrite input=", shQuote(shp_buf_tmp), " output=OH_buf")
@@ -307,7 +312,12 @@ Etape10_PostTelemacGrass=function()
           #     print(cmd);system(cmd)
           #   }
           # }
-          # Calcul FORCÉ de la hauteur d'eau maximale HWH_m = HWM_m - Bottom_m (pour virer l'eau des trous rebouchés)
+          # Calcul de la hauteur d'eau maximale HWH_m = HWM_m - Bottom_m
+          creusement_val <- if (exists("CreusementBuses") && !is.null(CreusementBuses) && !is.na(CreusementBuses)) {
+            as.numeric(CreusementBuses)
+          } else {
+            25
+          }
           nCote = which(extsortieASC == "HWM_m")
           
           # Vérifier si Bottom_m existe déjà en GPKG (scénario actuel ou précédent)
@@ -330,7 +340,11 @@ Etape10_PostTelemacGrass=function()
               system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
             }
             
-            cat("[Anti-Trous] Recalcul forcé de HWH_m avec le Bottom_m rebouché...\n")
+            if (creusement_val != 0) {
+              cat("[Anti-Trous] Recalcul forcé de HWH_m avec le Bottom_m rebouché...\n")
+            } else {
+              cat("[Post] Calcul de HWH_m = max(HWM_m - Bottom_m, 0)...\n")
+            }
             # Calcul de HWH_m = max(HWM_m - Bottom_m, 0) pour éviter les hauteurs d'eau négatives dans les trous
             nomexp = paste0(nomres, "_", "HWH_m")
             cmd = paste0("r.mapcalc --quiet --overwrite ", nomexp, "=\"max(", nomres, "_", extsortieASC[nCote], " - ", nom_topo_grass, ", 0)\"")

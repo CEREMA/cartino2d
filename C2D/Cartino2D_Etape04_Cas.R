@@ -650,8 +650,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       # Gestion des ouvrages
       if (file.exists(file.path(dsnlayerC,"OuvHydrau_Select.txt"))==TRUE)
       {
-        OuvHydrau=st_read(dsn = dsnlayerC,
-                          layer = "OuvHydrau_Select")
+        OuvHydrau=st_read(file.path(dsnlayerC, "OuvHydrau_Select.gpkg"), quiet = TRUE)
         if(abaques==TRUE){
           lg=length(Lignes)
           
@@ -685,10 +684,9 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       # Gestion des sections de controle
       Gestion_Sections_Controle(dsnlayer,dsnlayerC,contour,0)
       
-      if (file.exists(file.path(dsnlayerC,"SectControl_Select.shp"))==TRUE)
+      if (file.exists(file.path(dsnlayerC,"SectControl_Select.gpkg"))==TRUE)
       {
-        SectControl=st_read(dsn = dsnlayerC,
-                            layer = "SectControl_Select") 
+        SectControl=st_read(file.path(dsnlayerC,"SectControl_Select.gpkg"), quiet = TRUE) 
         
         if(Type=="EVTS"){
           nom_exp_SC=paste0(substr(hyeto_nom,9,nchar(hyeto_nom)-4),'SC.txt')
@@ -732,8 +730,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         # Ecriture dans le fichier .cas
         if(newmethodsc==TRUE){
           
-          choosen_sec <- st_read(dsn = dsnlayerC,
-                                 layer = "SectControl_Select") 
+          choosen_sec <- st_read(file.path(dsnlayerC, "SectControl_Select.gpkg"), quiet = TRUE) 
           
           coords_line <- st_coordinates(choosen_sec)
           if(is.numeric(contour$Exzeco)){
@@ -748,7 +745,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
           
           
           
-          coords_list_line <- sapply(choosen_sec$geometry, function(line) {
+          coords_list_line <- sapply(st_geometry(choosen_sec), function(line) {
             coords <- st_coordinates(line)
             c(x1 = coords[1,1],x2 = coords[2,1],
               y1 = coords[1,2],
@@ -756,7 +753,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
           }, simplify = "data.frame")
           
           
-          coords_list <- sapply(buff_sec$geometry, function(polygon) {
+          coords_list <- sapply(st_geometry(buff_sec), function(polygon) {
             coords <- st_coordinates(polygon)
             c(xmin = min(coords[, "X"]),xmax = max(coords[, "X"]),
               ymin = min(coords[, "Y"]),
@@ -874,7 +871,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
           lg=length(Lignes)
           print(paste0(nomcontour," ---- Récupération des Source Débits"))
           SourcesDebits=SourcesDebits[n_int,]
-          st_write(SourcesDebits,dsn=file.path(dsnlayerC,"SourcesDebits_Select.shp"), delete_layer=T, quiet=T)
+          c2d_write_gpkg(SourcesDebits, file.path(dsnlayerC,"SourcesDebits_Select.gpkg"), "SourcesDebits_Select")
           
           listeDebits=which(substr(colnames(SourcesDebits),1,2)=="Q_" | colnames(SourcesDebits)=="SOURCEFILE")
           

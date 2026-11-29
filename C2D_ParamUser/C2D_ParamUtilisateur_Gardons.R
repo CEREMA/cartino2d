@@ -32,6 +32,7 @@ SWI             <- FALSE
 
 abaques         <- TRUE
 OH_verif        <- TRUE
+CreusementBuses <- 25
 num_cores_sim_abaques <- 40
 ncore_buse_abaques    <- 2
 liste_EXT       <- c("005", "010", "015", "020", "025", "030", "040", "050", "060", "070", "080", "090", "100")
