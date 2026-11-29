@@ -1,7 +1,7 @@
 !                   *******************
                     SUBROUTINE RAIN_INTERPOL
 !                   *******************
-     &(NPOIN,MM_AT2_S2,AT11,AT22,FILES)
+     &(NPOIN,MM_AT2_S2,AT11,AT22,FILES,HAS_SWI,SWI_NODE)
 !
 !***********************************************************************
 ! TELEMAC2D   V8P3                                   09/11/2022
@@ -25,7 +25,7 @@
 !
       USE BIEF
       USE DECLARATIONS_SPECIAL
-      USE DECLARATIONS_TELEMAC2D, ONLY: T2DFO1,X,Y,AT,DT
+      USE DECLARATIONS_TELEMAC2D, ONLY: T2DFO1,X,Y,AT,DT,I_ORIG,J_ORIG
  
 !
       IMPLICIT NONE
@@ -37,6 +37,8 @@
 	  DOUBLE PRECISION, INTENT(INOUT) :: AT11,AT22 ! RAINFALL TIMES TO READ
 	  DOUBLE PRECISION, INTENT(INOUT) :: MM_AT2_S2(NPOIN) ! RAINFALL FOR EVERY NODE TO EXPORT 
 	  TYPE(BIEF_FILE), INTENT(IN) :: FILES(*) ! IMPORTED TO READ RAIN FILE 
+      INTEGER, INTENT(INOUT) :: HAS_SWI
+      DOUBLE PRECISION, INTENT(INOUT) :: SWI_NODE(NPOIN)
 !
 !+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 
@@ -44,7 +46,10 @@
 !     VARIABLES THAT ARE INTERNAL TO THE SOUBROUTINE
 	! INTEGERS USED IN LOOPS
       INTEGER NUMPIXELS, NUMTIME,IDIST_MIN(1),UC, NLINE 
-	  INTEGER BB, KK, JJ,I, J
+	  INTEGER BB, KK, JJ,I, J, NLINE_SWI, NP_SWI, IBEST_SWI
+      CHARACTER(LEN=80) :: LINE1
+      DOUBLE PRECISION X_REEL, Y_REEL, DMIN_SWI, DIST_SWI
+      DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE :: X_SWI, Y_SWI, V_SWI
 
 	! VARIABLES FROM RAIN FILE 
       DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE :: XX, YY, DIST ! COORDS OF RAIN POINTS AND DISTANCES  
@@ -68,9 +73,40 @@
 !		LOGICAL UNIT OF RAIN FILE	  
 	    UC = FILES(T2DFO1)%LU
 		REWIND(UC)
+        HAS_SWI = 0
+        NLINE_SWI = 0
 	   
-!	    READING FIRST LINE WHICH IS EMPTY 
-        READ(UC,*)
+!	    READING FIRST LINE (EITHER #SWI HEADER OR #Pluie spatialisee)
+        READ(UC,'(A)') LINE1
+        IF(INDEX(LINE1,'#SWI').GT.0) THEN
+          READ(UC,*) HAS_SWI, NP_SWI
+          NLINE_SWI = 2
+          IF(HAS_SWI.EQ.1 .AND. NP_SWI.GT.0) THEN
+            ALLOCATE(X_SWI(NP_SWI), Y_SWI(NP_SWI), V_SWI(NP_SWI))
+            DO BB = 1, NP_SWI
+              READ(UC,*) X_SWI(BB), Y_SWI(BB), V_SWI(BB)
+            ENDDO
+            NLINE_SWI = NLINE_SWI + NP_SWI
+            DO J = 1, NPOIN
+              X_REEL = X(J) + DBLE(I_ORIG)
+              Y_REEL = Y(J) + DBLE(J_ORIG)
+              DMIN_SWI = 1.D30
+              IBEST_SWI = 1
+              DO BB = 1, NP_SWI
+                DIST_SWI = (X_SWI(BB)-X_REEL)**2 + (Y_SWI(BB)-Y_REEL)**2
+                IF(DIST_SWI.LT.DMIN_SWI) THEN
+                  DMIN_SWI = DIST_SWI
+                  IBEST_SWI = BB
+                ENDIF
+              ENDDO
+              SWI_NODE(J) = V_SWI(IBEST_SWI)
+            ENDDO
+            DEALLOCATE(X_SWI, Y_SWI, V_SWI)
+          ELSE
+            HAS_SWI = 0
+          ENDIF
+          READ(UC,'(A)') LINE1
+        ENDIF
 !       READING NUMPIXELS AND NUMTIME 
         READ(UC,*) NUMPIXELS, NUMTIME
 
@@ -89,7 +125,7 @@
         READ(UC,*) AT22,MM_AT2_SA
 		
 !       SAVING LAST LINE READ NUMBER 
-	    NLINE = 4+NUMPIXELS
+	    NLINE = NLINE_SWI + 4 + NUMPIXELS
 
 !		FILLING THE RAIN TABLE	    
 	    MAT_R(:,1) = XX

@@ -59,7 +59,7 @@
       USE BIEF
       USE DECLARATIONS_TELEMAC2D, ONLY: DT,LT,AT,HN,POTMAXRET,IABST,
      &                                  ACCR,T8,T9,T10,IASCNOPT,ENTET,
-     &                                  T2DFO1,PRIVE
+     &                                  T2DFO1,PRIVE,I_ORIG,J_ORIG
       USE INTERFACE_TELEMAC2D, EX_RUNOFF_SCS_CN => RUNOFF_SCS_CN
 !
       IMPLICIT NONE
@@ -87,6 +87,12 @@
 !
 !
       INTEGER I,AA,UL     ! N.HOCINI : AA LOOP ON 1:NPOIN
+      INTEGER HAS_SWI, NLINE_SWI, NP_SWI, BB, IBEST_SWI
+      CHARACTER(LEN=80) :: LINE1
+      DOUBLE PRECISION ALPHA_SWI, CN1, S_MAX, SWI_EFF, S_LOC
+      DOUBLE PRECISION X_REEL, Y_REEL, DMIN_SWI, DIST_SWI
+      DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE :: X_SWI, Y_SWI, V_SWI
+      DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE, SAVE :: SWI_NODE
 !     TO CHANGE TO KEYWORD, IF NECESSARY
 !
 !
@@ -108,13 +114,17 @@
 !
 !
 !      
-      SAVE AT1,AT2 ! N.HOCINI : SAVING AT1 AND AT2
+      SAVE AT1,AT2,HAS_SWI,NLINE_SWI ! N.HOCINI : SAVING AT1, AT2 AND SWI
 	  
 !+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 !
 !
 !     INITIALIZATION
       IF(LT.EQ.1)THEN
+        IF(.NOT.ALLOCATED(SWI_NODE)) ALLOCATE(SWI_NODE(NPOIN))
+        HAS_SWI = 0
+        NLINE_SWI = 0
+        SWI_NODE = 0.D0
         CALL OV('X=C     ', X=POTMAXRET%R, C=0.D0, DIM1=NPOIN)
         CALL OV('X=C     ', X=IABST%R, C=0.D0, DIM1=NPOIN)
         CALL OV('X=C     ', X=ACCR%R, C=0.D0, DIM1=NPOIN)
@@ -217,9 +227,49 @@
         UL = FILES(T2DFO1)%LU
         REWIND(UL)
 !
-!       JUMPING TWO LINES OF COMMENTS
-        READ(UL,*)
-        READ(UL,*)
+!       READ OR SKIP OPTIONAL SWI HEADER BEFORE HYETOGRAPH
+        IF(LT.EQ.1) THEN
+          READ(UL,'(A)') LINE1
+          IF(INDEX(LINE1,'#SWI').GT.0) THEN
+            READ(UL,*) HAS_SWI, NP_SWI
+            NLINE_SWI = 2
+            IF(HAS_SWI.EQ.1 .AND. NP_SWI.GT.0) THEN
+              ALLOCATE(X_SWI(NP_SWI), Y_SWI(NP_SWI), V_SWI(NP_SWI))
+              DO BB = 1, NP_SWI
+                READ(UL,*) X_SWI(BB), Y_SWI(BB), V_SWI(BB)
+              ENDDO
+              NLINE_SWI = NLINE_SWI + NP_SWI
+              DO I = 1, NPOIN
+                X_REEL = MESH%X%R(I) + DBLE(I_ORIG)
+                Y_REEL = MESH%Y%R(I) + DBLE(J_ORIG)
+                DMIN_SWI = 1.D30
+                IBEST_SWI = 1
+                DO BB = 1, NP_SWI
+                  DIST_SWI = (X_SWI(BB)-X_REEL)**2
+     &                     + (Y_SWI(BB)-Y_REEL)**2
+                  IF(DIST_SWI.LT.DMIN_SWI) THEN
+                    DMIN_SWI = DIST_SWI
+                    IBEST_SWI = BB
+                  ENDIF
+                ENDDO
+                SWI_NODE(I) = V_SWI(IBEST_SWI)
+              ENDDO
+              DEALLOCATE(X_SWI, Y_SWI, V_SWI)
+            ELSE
+              HAS_SWI = 0
+            ENDIF
+            READ(UL,'(A)') LINE1
+          ENDIF
+          READ(UL,*)
+        ELSE
+          IF(NLINE_SWI.GT.0) THEN
+            DO BB = 1, NLINE_SWI
+              READ(UL,*)
+            ENDDO
+          ENDIF
+          READ(UL,*)
+          READ(UL,*)
+        ENDIF
 !       READING THE FIRST TWO LINES OF DATA
         READ(UL,*) AT1 !HERE WE DON'T NEED TO READ THE RAINFALL QUANTITY
         READ(UL,*) AT2,MM_AT2
@@ -260,7 +310,8 @@
 !		CALLING RAIN_INTERPOL SUBROUTINE AT FIRST TIMESTEP 		
         IF(AT.EQ.DT) THEN
           ALLOCATE(MM_AT2_S(NPOIN))
-	      CALL RAIN_INTERPOL(NPOIN,MM_AT2_S,AT1,AT2,FILES)		
+	      CALL RAIN_INTERPOL(NPOIN,MM_AT2_S,AT1,AT2,FILES,
+     &                       HAS_SWI,SWI_NODE)
 	    ENDIF
 !
         IF(AT.LT.AT1) THEN
@@ -278,7 +329,8 @@
           RFM_S = (MM_AT2_S / 1000.D0 / MAX((AT2-AT1),EPS)) * DT
         ELSE
 		  AT1=AT2	
-		  CALL RAIN_INTERPOL(NPOIN,MM_AT2_S,AT1,AT2,FILES)		
+		  CALL RAIN_INTERPOL(NPOIN,MM_AT2_S,AT1,AT2,FILES,
+     &                       HAS_SWI,SWI_NODE)
           GO TO 11
 
         ENDIF		
@@ -414,6 +466,23 @@
         CALL OS('X=C     ',X=T10,C=1.D0)
       ENDIF
 !
+!     OPTIONAL CONTINUOUS SWI MODULATION (TRAMBLAY ET AL., 2010)
+!     MUST RUN BEFORE HAWKINS INITIAL ABSTRACTION CONVERSION (IASCNOPT=2)
+      IF(LT.EQ.1 .AND. HAS_SWI.EQ.1) THEN
+        ALPHA_SWI = 1.D0
+        DO I=1,NPOIN
+          IF(CN%R(I).LT.95.D0) THEN
+            CN1 = (4.2D0 * CN%R(I)) / (10.D0 - 0.058D0 * CN%R(I))
+            CN1 = MIN(MAX(CN1, 1.D0), 99.9D0)
+            S_MAX = 25.4D0 * (1000.D0 / CN1 - 10.D0)
+            SWI_EFF = MIN(MAX(SWI_NODE(I), 0.D0), 1.D0)
+            S_LOC = S_MAX * ((1.D0 - SWI_EFF) ** ALPHA_SWI)
+            CN%R(I) = 1000.D0 / (10.D0 + S_LOC / 25.4D0)
+            CN%R(I) = MIN(MAX(CN%R(I), 1.D0), 99.9D0)
+          ENDIF
+        ENDDO
+      ENDIF
+!
 !     - OPTION FOR INITIAL ABSTRACTION RATIO:
 !       +> REFERENCE: Woodward, Hawkins, Jiang, Hjelmfelt, Van Mullem
 !                     and Quan. Runoff Curve Number Method: Examination
@@ -451,7 +520,7 @@
 !     COMPUTE CN DEPENDING ON THE CHOSEN AMC OPTION (GIVEN BY KEYWORD)
 !     CN IS FORCED TO 100 MAXIMUM IN CASE OF STEEP SLOPE CORRECTION
 !
-      IF(LT.EQ.1) THEN
+      IF(LT.EQ.1 .AND. HAS_SWI.EQ.0) THEN
 !
       IF(AMC.EQ.1) THEN
         DO I=1,NPOIN

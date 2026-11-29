@@ -58,6 +58,11 @@ newmethodsc     <- TRUE
 # Option historique CN 100 : forcer le Curve Number à 100 (ruissellement total sans infiltration, laisser FALSE)
 CN_100          <- FALSE
 
+# Initialisation continue de l'humidité du sol SCS-CN par le SWI quotidien SIM2 (Météo-France, grille 8 km) :
+# TRUE  = Active le pilotage par SWI (uniquement lors d'un rejeu d'événement réel EVT/EVTS ; ignoré avec avertissement sur pluie statistique)
+# FALSE = Fonctionnement standard via ANTECEDENT MOISTURE CONDITIONS (AMC) du fichier .cas
+SWI             <- FALSE
+
 
 ####################################################################################################################
 #### 3. OUVRAGES HYDRAULIQUES, BUSES & LOIS D'OBSTRUCTION (Étape 04 & Abaques) #####################################

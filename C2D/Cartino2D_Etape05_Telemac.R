@@ -10,7 +10,7 @@
 
 ######################## Détection des fichiers .res ###########################
 detect_res_files <- function(dir_from){
-  hyeto_files <- grep(pattern = "(?=.*Sce)(?=.*cas$)|(?=.*Hist$)(?=.*cas$)|(?=.*Evt$)(?=.*cas$)", 
+  hyeto_files <- grep(pattern = "^(?=.*Sce)(?=.*cas$)|^(?=.*Hist)(?=.*cas$)|^(?!.*Evts)(?=.*Evt)(?=.*cas$)", 
                       x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
   spatial_files <- grep(pattern = "(?=.*Evts)(?=.*cas$)", 
                         x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)

@@ -24,6 +24,7 @@ nb_proc_preC2D  <- 1
 SensCalcul      <- -1
 newmethodsc     <- TRUE
 CN_100          <- FALSE
+SWI             <- FALSE
 
 ####################################################################################################################
 #### 3. OUVRAGES HYDRAULIQUES, BUSES & LOIS D'OBSTRUCTION (Étape 04 & Abaques) #####################################
