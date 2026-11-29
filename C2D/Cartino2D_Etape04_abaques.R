@@ -50,7 +50,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---
@@ -1100,7 +1100,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---
@@ -2177,7 +2177,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---
@@ -3258,7 +3258,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---
@@ -4326,7 +4326,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---
@@ -5404,7 +5404,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â  TRUE pour extraire du MNT, FALSE pour utiliser des profils trapÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â©zoÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¯daux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. ParamÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¨tres de la gÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â©omÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â©trie ---
@@ -6517,7 +6517,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---
@@ -7631,7 +7631,7 @@ abacus=function(){
   use_mnt_for_profiles <- FALSE # Mettre à TRUE pour extraire du MNT, FALSE pour utiliser des profils trapézoïdaux
   
   # --- Chemins pour le mode MNT ---
-  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.shp") 
+  shapefile_path <- file.path(dsnlayerC, "OuvHydrau_Select.gpkg") 
   mnt_path <- file.path(dsnlayerC, "MNTFinal.gpkg") # <--- CHEMIN VERS VOTRE MNT
   
   # --- 0.4. Paramètres de la géométrie ---

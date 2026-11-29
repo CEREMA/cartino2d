@@ -135,10 +135,9 @@ Etape14_CompaSC=function(dsnlayer,dsnlayerC,nomsc)
     dev.off()
     
     # Récupération des données de comparaisons historiques
-    if (file.exists(file.path(dsnlayerC,"SectControl_Select.shp"))==TRUE)
+    if (file.exists(file.path(dsnlayerC,"SectControl_Select.gpkg"))==TRUE)
     {
-      SectControl=st_read(dsn = dsnlayerC,
-                          layer = "SectControl_Select")
+      SectControl=st_read(file.path(dsnlayerC,"SectControl_Select.gpkg"), quiet = TRUE)
       SectControl$MaxQ=NA
       
       for (isc in 2:dim(DEBIT)[2])
@@ -146,7 +145,7 @@ Etape14_CompaSC=function(dsnlayer,dsnlayerC,nomsc)
         
         SectControl[isc-1,]$MaxQ=round(max(abs(DEBIT[,isc])),2)
       }
-      st_write(SectControl,dsn=file.path(dsnlayerC,paste0(substr(nomsc,1,nchar(nomsc)-4),".shp")), delete_layer=T, quiet=T)
+      c2d_write_gpkg(SectControl, file.path(dsnlayerC,paste0(substr(nomsc,1,nchar(nomsc)-4),".gpkg")), substr(nomsc,1,nchar(nomsc)-4))
       file.copy(file.path(dsnlayerC,"MaxQ_SectControl_Select.qml"),
                 file.path(dsnlayerC,paste0(substr(nomsc,1,nchar(nomsc)-4),".qml")))
       

@@ -127,8 +127,8 @@ Etape8_PostVolDeb = function(dsnlayerC, nomcontour) {
             CumulAddVol = sapply(1:dim(tab)[1], function(x) {TimeStep * sum(tab[1:x, 4])})
             
             # --- MODIFICATION : Création robuste du shapefile même sans CULVERT ---
-            if (file.exists(file.path(dsnlayerC, "OuvHydrau_Select.shp")) == TRUE) {
-              OuvHydrau = st_read(dsn = dsnlayerC, layer = "OuvHydrau_Select")
+            if (file.exists(file.path(dsnlayerC, "OuvHydrau_Select.gpkg")) == TRUE) {
+              OuvHydrau = st_read(file.path(dsnlayerC, "OuvHydrau_Select.gpkg"), quiet = TRUE)
               
               if (length(PosCu) > 0) {
                 OuvHydrau$MaxQ = sapply(PosCu, function(x) {round(max(tab[,x]), 2)})[1:dim(OuvHydrau)[1]]

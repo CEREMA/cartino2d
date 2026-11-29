@@ -22,6 +22,18 @@ DataObs_choix=function()
   # ListeCas$Dossier_SHYREG=Link_DataXLS$Dossier_PluieRaster[iShyreg]
   return(ListeObs)
 }
+# Écriture GeoPackage sécurisée : supprime l'attribut 'fid' auto-généré pour éviter tout conflit sf/QGIS/GRASS
+c2d_write_gpkg <- function(obj, dsn_gpkg, layer_name = NULL) {
+  if (inherits(obj, "sf") && "fid" %in% names(obj)) {
+    obj <- obj[, setdiff(names(obj), "fid"), drop = FALSE]
+  }
+  if (is.null(layer_name)) {
+    layer_name <- tools::file_path_sans_ext(basename(dsn_gpkg))
+  }
+  sf::st_write(obj, dsn = dsn_gpkg, layer = layer_name, driver = "GPKG",
+               delete_dsn = TRUE, delete_layer = TRUE, quiet = TRUE)
+}
+
 # Tampon et coupure commune à tous les contours Exzeco
 Buf_et_Coup = function(dsnlayerC,
                        nomsortie,
@@ -106,12 +118,7 @@ Gestion_Sections_Controle = function(dsnlayer, dsnlayerC, contour, ExportTopo)
     {
       print(paste0(nomcontour, " ---- Récupération des sections de controle"))
       SectControl = SectControl[n_int, ]
-      st_write(
-        SectControl,
-        dsn = file.path(dsnlayerC, "SectControl_Select.shp"),
-        delete_layer = T,
-        quiet = T
-      )
+      c2d_write_gpkg(SectControl, file.path(dsnlayerC, "SectControl_Select.gpkg"), "SectControl_Select")
       
       if (ExportTopo == 1)
       {
@@ -597,10 +604,10 @@ plot_sc_obs_oh <- function() {
   
   if (length(all_cases) == 0) return(message("Aucun SC.txt ni fichier .sortie trouvé."))
   
-  path_shp <- file.path(dsnlayerC, "SectControl_Select.shp")
+  path_shp <- file.path(dsnlayerC, "SectControl_Select.gpkg")
   if(file.exists(path_shp)) sc_sf <- st_read(path_shp, quiet = TRUE) %>% mutate(ID = as.character(ID))
   
-  contour_aire <- st_read(file.path(dsnlayerC, "Step_Cartino2d_1_Contour.shp"), quiet = TRUE)
+  contour_aire <- st_read(file.path(dsnlayerC, "Step_Cartino2d_1_Contour.gpkg"), quiet = TRUE)
   aire_val <- as.numeric(st_area(contour_aire))
   dsnscobs <- file.path(dsnlayer, "_SectionsControles", contour$NOMPOST)
   
@@ -1031,7 +1038,7 @@ plot_sc_obs_oh <- function() {
           # ==========================================
           # 2. Traitement du Shapefile (.shp)
           # ==========================================
-          chemin_shp <- file.path(dsnlayerC,"OuvHydrau_Select.shp")
+          chemin_shp <- file.path(dsnlayerC,"OuvHydrau_Select.gpkg")
           cat("Lecture du fichier shapefile...\n")
           
           # Lecture du fichier spatial

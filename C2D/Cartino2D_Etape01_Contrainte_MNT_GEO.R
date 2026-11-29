@@ -124,23 +124,10 @@ Etape1_Contour = function(dsnlayer, contour, crs)
     Aire=st_area(contour_sm)
     contour_sm=contour_sm[which.max(Aire),]
     
-    st_write(
-      contour_sm,
-      dsn = file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".shp")),
-      layer = nom_STEP2_Zone_Valid_Calcul,
-      delete_dsn=T,
-      delete_layer = T,
-      quiet = T
-    )
+    c2d_write_gpkg(contour_sm, file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".gpkg")), nom_STEP2_Zone_Valid_Calcul)
   }
   
-  st_write(
-    contour_int,
-    dsn = file.path(dsnlayerC, paste0(nom_STEP2_Zone_Valid_Calcul, ".shp")),
-    layer = nom_STEP2_Zone_Valid_Calcul,
-    delete_layer = T,
-    quiet = T
-  )
+  c2d_write_gpkg(contour_int, file.path(dsnlayerC, paste0(nom_STEP2_Zone_Valid_Calcul, ".gpkg")), nom_STEP2_Zone_Valid_Calcul)
   file.copy(file.path(chem_routine,"C2D",Doss_Qml,paste0(nom_STEP2_Zone_Valid_Calcul, ".qml")),
             file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul, ".qml")))
   
@@ -210,13 +197,7 @@ Etape1_GrandContourBordDecoupe=function(GrandContour,Cont1Buf,Reso)
   st_crs(contour_segm_fin) <- st_crs(contour)
   
   # Exportation du contour segmenté
-  st_write(
-    contour_segm_fin,
-    dsn = file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".shp")),
-    layer = nom_STEP1_Contour,
-    delete_layer = T,
-    quiet = T
-  )
+  c2d_write_gpkg(contour_segm_fin, file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".gpkg")), nom_STEP1_Contour)
   
   file.copy(file.path(chem_routine,"C2D",Doss_Qml,paste0(nom_STEP1_Contour, ".qml")),
             file.path(dsnlayerC,paste0(nom_STEP1_Contour, ".qml")))
@@ -427,8 +408,8 @@ Etape1_Exzeco = function(dsnlayer, contour, contour_int,Contoursanstrou,crs)
             OuvHydrau[nc2,]$CIRC <- 0 
           }
           
-          # Export du SHP avec tous les nouveaux champs
-          st_write(OuvHydrau, dsn = file.path(dsnlayerC, "OuvHydrau_Select.shp"), delete_layer = T, quiet = T)
+          # Export du GPKG avec tous les nouveaux champs (sans fid)
+          c2d_write_gpkg(OuvHydrau, file.path(dsnlayerC, "OuvHydrau_Select.gpkg"), "OuvHydrau_Select")
           
           # --- Suite du maillage ---
           Exz_Dx <- contour$Exz1_Dx; Ratio <- 0.6
@@ -596,11 +577,11 @@ Etape1_MNT = function(dsnlayerC,
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
   
   # importation vecteur dans grass grand contour
-  cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".shp"))," output=",nom_STEP1_Contour)
+  cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".gpkg"))," output=",nom_STEP1_Contour)
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
   
   # importation de la zone de validité de calcul
-  cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0(nom_STEP2_Zone_Valid_Calcul, ".shp"))," output=",nom_STEP2_Zone_Valid_Calcul)
+  cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0(nom_STEP2_Zone_Valid_Calcul, ".gpkg"))," output=",nom_STEP2_Zone_Valid_Calcul)
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
   
   # déclaration de la région sur le raster
@@ -884,7 +865,7 @@ Etape1_MNT = function(dsnlayerC,
     # )
     
     # Nouvelle importation pour mise à jour
-    cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".shp"))," output=",nom_STEP1_Contour)
+    cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".gpkg"))," output=",nom_STEP1_Contour)
     print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
     
     # modif FP objectif est de mettre d'avoir un mnt plein jusqu'à la limite du contour de calcul
@@ -1016,10 +997,9 @@ Etape1_MNT = function(dsnlayerC,
   
   if (is.na(as.numeric(contour$Exzeco)) == T)
   {
-    if (file.exists(file.path(dsnlayerC, "OuvHydrau_Select.shp")) == TRUE)
+    if (file.exists(file.path(dsnlayerC, "OuvHydrau_Select.gpkg")) == TRUE)
     {
-      OuvHydrau = st_read(dsn = dsnlayerC,
-                          layer = "OuvHydrau_Select")
+      OuvHydrau = st_read(file.path(dsnlayerC, "OuvHydrau_Select.gpkg"), quiet = TRUE)
       
       # Récupération de la géométrie
       OuvHydrau_Debut = sapply(1:dim(OuvHydrau)[1],
@@ -1066,7 +1046,11 @@ Etape1_MNT = function(dsnlayerC,
       units(bufMaxu) <- "m"
       
       # Gestion de points proches pour prendre le min
-      Descendre = 25
+      Descendre <- if (exists("CreusementBuses") && !is.null(CreusementBuses) && !is.na(CreusementBuses)) {
+        as.numeric(CreusementBuses)
+      } else {
+        25
+      }
       OuvHydrau_PtDebFin$Z = sapply(1:dim(OuvHydrau_PtDebFin)[1], function(x) {
         min(OuvHydrau_PtDebFin[which(st_distance(OuvHydrau_PtDebFin, OuvHydrau_PtDebFin[x,]) <
                                        bufMaxu),]$Z)
@@ -1087,16 +1071,11 @@ Etape1_MNT = function(dsnlayerC,
       
       OuvHydrau_PtDebFinB = st_buffer(OuvHydrau_PtDebFin, buf)
       # export, on peut supprimer
-      st_write(
-        OuvHydrau_PtDebFinB,
-        dsn = file.path(dsnlayerC, paste0("OuvHydrau_PtDebFin", ".shp")),
-        delete_layer = T,
-        quiet = T
-      )
+      c2d_write_gpkg(OuvHydrau_PtDebFinB, file.path(dsnlayerC, "OuvHydrau_PtDebFin.gpkg"), "OuvHydrau_PtDebFin")
       
       # envoi dans grass
       nomOHES = "OH_ES"
-      cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, paste0("OuvHydrau_PtDebFin", ".shp"))," output=",nomOHES)
+      cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC, "OuvHydrau_PtDebFin.gpkg")," output=",nomOHES)
       print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
       
       # conversion en reaster
@@ -1182,7 +1161,7 @@ Etape1_MNT = function(dsnlayerC,
     ################ EXPORT CONTOUR CSV (sans pputils) ##########################
     #############################################################################
     cat(nomcontour, " ---- Export du contour en CSV (R/sf)\n")
-    shp_tmp <- sf::st_read(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".shp"), quiet = TRUE)
+    shp_tmp <- sf::st_read(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".gpkg"), quiet = TRUE)
     attrs_tmp <- sf::st_drop_geometry(shp_tmp)
     csv_lines <- character(0)
     nodes_lines <- character(0)
@@ -1223,13 +1202,7 @@ Etape1_GEO = function(dsnlayerC, Exz_Pts)
   tab1[, 3] = 0
   
   # Export des points contraignats
-  st_write(
-    st_sfc(st_multipoint(Exz_Pts, dim = "XYZ")),
-    dsn = file.path(dsnlayerC, paste0(nom_STEP2_Points, ".shp")),
-    layer = nom_STEP2_Points,
-    delete_layer = T,
-    quiet = T
-  )
+  c2d_write_gpkg(st_sfc(st_multipoint(Exz_Pts, dim = "XYZ")), file.path(dsnlayerC, paste0(nom_STEP2_Points, ".gpkg")), nom_STEP2_Points)
   file.copy(file.path(chem_routine,"C2D",Doss_Qml,paste0(nom_STEP2_Points, ".qml")),
             file.path(dsnlayerC,paste0(nom_STEP2_Points, ".qml")))
   
