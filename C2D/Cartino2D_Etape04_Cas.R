@@ -402,6 +402,29 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         #-------------------------------------------------------------------------------------------------------------------------------------------        
       }
       
+      # Injection optionnelle du SWI quotidien SIM2 (uniquement sur rejeu d'événement réel EVT/EVTS)
+      swi_active <- exists("SWI", inherits = TRUE) && isTRUE(get("SWI", inherits = TRUE))
+      if (swi_active) {
+        if (Type %in% c("EVT", "EVTS")) {
+          digits_dt <- gsub("[^0-9]", "", name_split[5])
+          dt_local <- if (nchar(digits_dt) >= 12) {
+            as.POSIXct(substr(digits_dt, 1, 12), format = "%Y%m%d%H%M", tz = "Europe/Paris")
+          } else if (nchar(digits_dt) >= 8) {
+            as.POSIXct(paste0(substr(digits_dt, 1, 8), "0000"), format = "%Y%m%d%H%M", tz = "Europe/Paris")
+          } else {
+            as.POSIXct(NA)
+          }
+          if (is.na(dt_local)) {
+            warning(paste("[SWI] Impossible de parser la date de début d'événement depuis :", Nom_Ent, "-> AMC standard conservé."))
+          } else {
+            swi_df <- fetch_sim2_swi_points(contour, dt_local)
+            prepend_swi_header_rain_file(hyeto_name, swi_df)
+          }
+        } else {
+          warning(paste0("[SWI] Option SWI=TRUE ignorée pour la pluie statistique/projet (", Type, " : ", Nom_Ent, "). Le paramètre AMC standard du .cas est conservé."))
+        }
+      }
+      
       ###### 
       if (is.null(contour$PRINTPERIO)){contour$PRINTPERIO=5}
       

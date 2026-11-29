@@ -1117,3 +1117,118 @@ Export_GRD <- function(NomGRD,dimensionPtsElem,PTS,ELEM)
   write.table(ELEM,file =NomGRD,col.names = FALSE,row.names = FALSE,sep = " ",append = TRUE )
   cat(" - Terminé \n")
 }
+
+#################################################################################################
+################   SWI SIM2 (Météo-France data.gouv.fr) -> En-tête fichier pluie
+#################################################################################################
+fetch_sim2_swi_points <- function(contour, dt_local)
+{
+  if (!requireNamespace("jsonlite", quietly = TRUE)) {
+    stop("[SWI] Le package R 'jsonlite' est requis pour interroger l'API data.gouv.fr.")
+  }
+
+  dt_utc <- as.POSIXct(format(dt_local, tz = "UTC", usetz = TRUE), tz = "UTC")
+  date_swi <- format(as.POSIXct(dt_utc - 6 * 3600 - 1, tz = "UTC") - 86400, "%Y%m%d")
+  year_swi <- as.integer(substr(date_swi, 1, 4))
+  cat("[SWI] Date début événement (local):", format(dt_local, "%Y-%m-%d %H:%M %Z"),
+      "| UTC:", format(dt_utc, "%Y-%m-%d %H:%M UTC"),
+      "| Journée SIM2 cible:", date_swi, "\n")
+
+  # Emprise Lambert-93 (EPSG:2154) + tampon 10 km -> Lambert II étendu (EPSG:27572) en hectomètres
+  geom_l93 <- sf::st_geometry(contour)
+  if (is.na(sf::st_crs(geom_l93))) sf::st_crs(geom_l93) <- 2154
+  bb_l93 <- sf::st_bbox(geom_l93)
+  poly_buf <- sf::st_buffer(sf::st_as_sfc(bb_l93), 10000)
+  bb_l2e <- sf::st_bbox(sf::st_transform(poly_buf, 27572))
+
+  xmin_hm <- floor(as.numeric(bb_l2e["xmin"]) / 100) - 1L
+  xmax_hm <- ceiling(as.numeric(bb_l2e["xmax"]) / 100) + 1L
+  ymin_hm <- floor(as.numeric(bb_l2e["ymin"]) / 100) - 1L
+  ymax_hm <- ceiling(as.numeric(bb_l2e["ymax"]) / 100) + 1L
+
+  # Catalogue data.gouv.fr SIM quotidienne
+  ds <- jsonlite::fromJSON("https://www.data.gouv.fr/api/1/datasets/donnees-changement-climatique-sim-quotidienne/")
+  res_df <- ds$resources
+  titles <- as.character(res_df$title)
+
+  idx_exact <- which(grepl(paste0("^QUOT_SIM2_", year_swi, "$"), titles, ignore.case = TRUE))
+  idx_range <- which(sapply(titles, function(t) {
+    m <- regmatches(t, regexec("QUOT_SIM2_(\\d{4})[-_](\\d{4})", t))[[1]]
+    if (length(m) == 3) year_swi >= as.integer(m[2]) && year_swi <= as.integer(m[3]) else FALSE
+  }))
+  idx_latest <- which(grepl("^QUOT_SIM2_latest$", titles, ignore.case = TRUE))
+  cand_ids <- unique(res_df$id[c(idx_exact, idx_range, idx_latest)])
+  if (length(cand_ids) == 0) {
+    stop(paste("[SWI] Aucune ressource QUOT_SIM2 trouvée sur data.gouv.fr pour", date_swi))
+  }
+
+  query_resource <- function(rid) {
+    url <- sprintf(
+      "https://tabular-api.data.gouv.fr/api/resources/%s/data/?DATE__exact=%s&LAMBX__greater=%d&LAMBX__less=%d&LAMBY__greater=%d&LAMBY__less=%d&page_size=50",
+      rid, date_swi, xmin_hm, xmax_hm, ymin_hm, ymax_hm
+    )
+    pages <- list()
+    while (!is.null(url) && nzchar(url)) {
+      resp <- tryCatch(jsonlite::fromJSON(url), error = function(e) NULL)
+      if (is.null(resp) || is.null(resp$data) || length(resp$data) == 0 || nrow(resp$data) == 0) break
+      pages[[length(pages) + 1L]] <- resp$data
+      url <- if (!is.null(resp$links) && !is.null(resp$links[["next"]])) resp$links[["next"]] else NULL
+    }
+    if (length(pages) == 0) return(NULL)
+    do.call(rbind, pages)
+  }
+
+  df_raw <- NULL
+  for (rid in cand_ids) {
+    df_raw <- query_resource(rid)
+    if (!is.null(df_raw) && nrow(df_raw) > 0) break
+  }
+  if (is.null(df_raw) || nrow(df_raw) == 0) {
+    stop(paste("[SWI] Aucune donnée SIM2 retournée pour DATE =", date_swi, "sur l'emprise", xmin_hm, xmax_hm, ymin_hm, ymax_hm))
+  }
+
+  swi_col <- if ("SWI_Q" %in% names(df_raw)) "SWI_Q" else if ("SWI" %in% names(df_raw)) "SWI" else stop("[SWI] Colonne SWI/SWI_Q absente de la réponse API.")
+  df_pts <- data.frame(
+    LAMBX = as.numeric(df_raw$LAMBX),
+    LAMBY = as.numeric(df_raw$LAMBY),
+    SWI_Q = as.numeric(gsub(",", ".", as.character(df_raw[[swi_col]])))
+  )
+  df_pts <- df_pts[!is.na(df_pts$LAMBX) & !is.na(df_pts$LAMBY) & !is.na(df_pts$SWI_Q), , drop = FALSE]
+  df_pts <- df_pts[!duplicated(df_pts[, c("LAMBX", "LAMBY")]), , drop = FALSE]
+
+  # Contrôle géométrique : chaque pixel 8x8 km couvre bien l'ensemble du polygone domaine
+  pts_l2e <- sf::st_as_sf(
+    data.frame(x = df_pts$LAMBX * 100, y = df_pts$LAMBY * 100),
+    coords = c("x", "y"), crs = 27572
+  )
+  cells_8km <- sf::st_buffer(sf::st_geometry(pts_l2e), dist = 4000, endCapStyle = "SQUARE")
+  contour_l2e <- sf::st_transform(geom_l93, 27572)
+  covered <- length(sf::st_covered_by(contour_l2e, sf::st_union(cells_8km))[[1]]) > 0
+  if (!covered) {
+    warning("[SWI] Contrôle géométrique : certains bords du domaine ne sont pas couverts par l'union des mailles 8x8 km récupérées.")
+  } else {
+    cat("[SWI] Contrôle géométrique 8x8 km : OK (", nrow(df_pts), "pixels SIM2 couvrent le domaine).\n")
+  }
+
+  # Reprojection vers Lambert-93 (EPSG:2154)
+  pts_l93 <- sf::st_transform(pts_l2e, 2154)
+  coords_l93 <- sf::st_coordinates(pts_l93)
+  data.frame(
+    X_L93 = round(coords_l93[, 1], 2),
+    Y_L93 = round(coords_l93[, 2], 2),
+    SWI_Q = df_pts$SWI_Q
+  )
+}
+
+prepend_swi_header_rain_file <- function(rain_file, swi_df)
+{
+  if (!file.exists(rain_file)) stop(paste("[SWI] Fichier de pluie introuvable :", rain_file))
+  old_lines <- readLines(rain_file, warn = FALSE)
+  swi_lines <- c(
+    "#SWI",
+    paste(1L, nrow(swi_df)),
+    sprintf("%.2f %.2f %.6f", swi_df$X_L93, swi_df$Y_L93, swi_df$SWI_Q)
+  )
+  writeLines(c(swi_lines, old_lines), rain_file)
+  cat("[SWI] En-tête SWI (", nrow(swi_df), "points) injecté dans", basename(rain_file), "\n")
+}
