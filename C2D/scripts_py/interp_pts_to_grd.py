@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Cartino2D : Interpole un nuage de points XYZ (CSV) sur les nœuds d'un maillage .grd par IDW (cKDTree)."""
+"""Cartino2D : Interpole un nuage de points XYZ (CSV) ou un GeoTIFF sur les nœuds d'un maillage .grd par IDW."""
 
 import argparse
 import os
 import sys
 import numpy as np
+from PIL import Image
 from scipy import spatial
+
+Image.MAX_IMAGE_PIXELS = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mesh_utils import read_grd, write_grd
@@ -109,9 +112,120 @@ def _interp_gpu(pts_data, m_x, m_y, neighbours):
     return cp.asnumpy(d_out)
 
 
+def _interp_points_array(pts_data, m_x, m_y, neighbours, use_gpu=True):
+    """Interpole un nuage (N, 3) sur (m_x, m_y) via GPU CuPy ou CPU cKDTree."""
+    m_z = None
+    if use_gpu:
+        try:
+            m_z = _interp_gpu(pts_data, m_x, m_y, neighbours)
+        except Exception:
+            m_z = None
+
+    if m_z is None:
+        tree = spatial.cKDTree(pts_data[:, :2])
+        src_z = pts_data[:, 2]
+        if neighbours == 1:
+            _, idx = tree.query(np.column_stack((m_x + 1.0e-4, m_y + 2.0e-4)), k=1)
+            m_z = src_z[idx]
+        else:
+            d, idx = tree.query(np.column_stack((m_x, m_y)), k=neighbours)
+            d = np.maximum(d, 1.0e-6)
+            inv_d2 = 1.0 / (d ** 2)
+            weights = inv_d2 / np.sum(inv_d2, axis=1, keepdims=True)
+            m_z = np.sum(weights * src_z[idx], axis=1)
+    return m_z
+
+
+def _read_geotiff(tif_path):
+    """Lit un GeoTIFF 2D et retourne (arr_f64, x_ul, y_ul, dx, dy, nodata)."""
+    with Image.open(tif_path) as im:
+        tags = im.tag_v2
+        scale = tags.get(33550)   # ModelPixelScaleTag (dx, dy, dz)
+        tie = tags.get(33922)     # ModelTiepointTag (i, j, k, x, y, z)
+        nodata_raw = tags.get(42113)  # GDAL_NODATA
+        if scale is None or tie is None:
+            raise ValueError(f"Tags GeoTIFF manquants dans {tif_path}")
+        dx = float(scale[0])
+        dy = float(scale[1])
+        x_ul = float(tie[3]) - float(tie[0]) * dx
+        y_ul = float(tie[4]) + float(tie[1]) * dy
+        nodata = None
+        if nodata_raw is not None:
+            s = str(nodata_raw).strip().rstrip("\x00")
+            if s:
+                nodata = float(s)
+        arr = np.asarray(im, dtype=np.float64)
+    return arr, x_ul, y_ul, dx, dy, nodata
+
+
+def _interp_tif(tif_path, m_x, m_y, neighbours, use_gpu=True):
+    """Interpolation directe sur grille régulière GeoTIFF, avec repli sur pixels valides pour les bords NoData."""
+    arr, x_ul, y_ul, dx, dy, nodata = _read_geotiff(tif_path)
+    nrows, ncols = arr.shape
+    valid = np.isfinite(arr)
+    if nodata is not None:
+        valid &= (arr != nodata)
+
+    m_z = np.empty(len(m_x), dtype=np.float64)
+    unresolved = np.ones(len(m_x), dtype=bool)
+
+    if neighbours == 1:
+        c = np.floor((m_x + 1.0e-4 - x_ul) / dx).astype(np.int64)
+        r = np.floor((y_ul - (m_y + 2.0e-4)) / dy).astype(np.int64)
+        in_bounds = (r >= 0) & (r < nrows) & (c >= 0) & (c < ncols)
+        ok = np.zeros(len(m_x), dtype=bool)
+        ok[in_bounds] = valid[r[in_bounds], c[in_bounds]]
+        m_z[ok] = arr[r[ok], c[ok]]
+        unresolved = ~ok
+    else:
+        win = 4
+        c0 = np.floor((m_x - x_ul) / dx).astype(np.int64)
+        r0 = np.floor((y_ul - m_y) / dy).astype(np.int64)
+        in_inner = (r0 >= win) & (r0 < nrows - win) & (c0 >= win) & (c0 < ncols - win)
+        if np.any(in_inner):
+            idx_inner = np.where(in_inner)[0]
+            dr = np.arange(-win, win + 1, dtype=np.int64)
+            dc = np.arange(-win, win + 1, dtype=np.int64)
+            rr = r0[idx_inner, None, None] + dr[None, :, None]
+            cc = c0[idx_inner, None, None] + dc[None, None, :]
+            v_win = valid[rr, cc].reshape(len(idx_inner), -1)
+            z_win = arr[rr, cc].reshape(len(idx_inner), -1)
+            xc_win = (x_ul + (cc + 0.5) * dx).reshape(len(idx_inner), -1)
+            yc_win = (y_ul - (rr + 0.5) * dy).reshape(len(idx_inner), -1)
+            d2 = (xc_win - m_x[idx_inner, None]) ** 2 + (yc_win - m_y[idx_inner, None]) ** 2
+            d2[~v_win] = np.inf
+            has_k = np.sum(v_win, axis=1) >= neighbours
+            if np.any(has_k):
+                sub_d2 = d2[has_k]
+                sub_z = z_win[has_k]
+                part = np.argpartition(sub_d2, neighbours - 1, axis=1)[:, :neighbours]
+                rows_p = np.arange(len(part))[:, None]
+                sel_d = np.sqrt(np.maximum(sub_d2[rows_p, part], 1.0e-12))
+                sel_z = sub_z[rows_p, part]
+                inv_d2 = 1.0 / (sel_d ** 2)
+                w = inv_d2 / np.sum(inv_d2, axis=1, keepdims=True)
+                ok_idx = idx_inner[has_k]
+                m_z[ok_idx] = np.sum(w * sel_z, axis=1)
+                unresolved[ok_idx] = False
+
+    if np.any(unresolved):
+        vr, vc = np.nonzero(valid)
+        if len(vr) == 0:
+            raise ValueError(f"Aucun pixel valide dans {tif_path}")
+        pts_valid = np.column_stack((
+            x_ul + (vc + 0.5) * dx,
+            y_ul - (vr + 0.5) * dy,
+            arr[vr, vc],
+        ))
+        m_z[unresolved] = _interp_points_array(
+            pts_valid, m_x[unresolved], m_y[unresolved], neighbours, use_gpu=use_gpu
+        )
+    return m_z
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Interpole un CSV XYZ sur un maillage ADCIRC .grd")
-    parser.add_argument("-p", "--points", required=True, help="CSV source X,Y,Z (sans en-tête)")
+    parser = argparse.ArgumentParser(description="Interpole un CSV XYZ ou un GeoTIFF sur un maillage ADCIRC .grd")
+    parser.add_argument("-p", "--points", required=True, help="CSV source X,Y,Z ou GeoTIFF .tif")
     parser.add_argument("-m", "--mesh", required=True, help="Maillage cible .grd")
     parser.add_argument("-o", "--output", required=True, help="Maillage .grd interpolé en sortie")
     parser.add_argument("-n", "--neighbours", type=int, default=1, help="Nombre de plus proches voisins (1 à 10)")
@@ -122,37 +236,17 @@ def main():
         print("Le nombre de voisins doit être compris entre 1 et 10.", file=sys.stderr)
         sys.exit(1)
 
-    # Chargement des points sources (MNT, Strickler ou CN)
-    pts_data = np.loadtxt(args.points, delimiter=",", skiprows=0)
-    if pts_data.ndim == 1:
-        pts_data = pts_data.reshape(1, -1)
-
     _, _, m_x, m_y, _, m_ikle = read_grd(args.mesh)
 
-    # Interpolation GPU CuPy si disponible, sinon repli CPU cKDTree
-    m_z = None
-    if not args.cpu:
-        try:
-            m_z = _interp_gpu(pts_data, m_x, m_y, args.neighbours)
-        except Exception:
-            m_z = None
-
-    if m_z is None:
-        tree = spatial.cKDTree(pts_data[:, :2])
-        src_z = pts_data[:, 2]
-
-        if args.neighbours == 1:
-            # Cas NINTERPMNT = 1 : micro-décalage asymétrique (0,1 mm X, 0,2 mm Y) pour casser
-            # toute équidistance sur la grille tout en conservant les vraies coordonnées à l'écriture
-            _, idx = tree.query(np.column_stack((m_x + 1.0e-4, m_y + 2.0e-4)), k=1)
-            m_z = src_z[idx]
-        else:
-            # Pondération par l'inverse du carré de la distance (plancher 1e-6 m pour éviter / 0)
-            d, idx = tree.query(np.column_stack((m_x, m_y)), k=args.neighbours)
-            d = np.maximum(d, 1.0e-6)
-            inv_d2 = 1.0 / (d ** 2)
-            weights = inv_d2 / np.sum(inv_d2, axis=1, keepdims=True)
-            m_z = np.sum(weights * src_z[idx], axis=1)
+    ext = os.path.splitext(args.points)[1].lower()
+    if ext in (".tif", ".tiff"):
+        m_z = _interp_tif(args.points, m_x, m_y, args.neighbours, use_gpu=not args.cpu)
+    else:
+        # Chargement des points sources CSV (MNT, Strickler ou CN)
+        pts_data = np.loadtxt(args.points, delimiter=",", skiprows=0)
+        if pts_data.ndim == 1:
+            pts_data = pts_data.reshape(1, -1)
+        m_z = _interp_points_array(pts_data, m_x, m_y, args.neighbours, use_gpu=not args.cpu)
 
     write_grd(args.output, m_x, m_y, m_z, m_ikle)
 

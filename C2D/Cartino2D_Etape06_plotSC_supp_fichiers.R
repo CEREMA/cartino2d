@@ -14,6 +14,9 @@ Etape6_fn <- function(){
     
     fichasupp = cbind(
       paste0(nom_MNT, ".csv"),
+      paste0(nom_MNT, ".tif"),
+      "CN.tif",
+      "Friction.tif",
       paste0(nom_MNT, "bord.xyz"),
       paste0(nom_MNT, 'exterieur.csv'),
       paste0(nom_maillage, ".msh2"),
