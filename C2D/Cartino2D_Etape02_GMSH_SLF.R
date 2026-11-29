@@ -19,12 +19,15 @@ Etape2_PPutils_GMSH=function()
   )
 
   for (nom_Rast in cbind(nom_MNT, "CN", "Friction")) {
-    if (file.exists(file.path(dsnlayerC, paste0(nom_Rast, ".csv")))) {
+    src_tif <- file.path(dsnlayerC, paste0(nom_Rast, ".tif"))
+    src_csv <- file.path(dsnlayerC, paste0(nom_Rast, ".csv"))
+    src_pts <- if (file.exists(src_tif)) paste0(nom_Rast, ".tif") else if (file.exists(src_csv)) paste0(nom_Rast, ".csv") else NULL
+    if (!is.null(src_pts)) {
       out_grd <- paste0(nom_maillage, "_", nom_Rast, ".grd")
       py_cmds <- c(
         py_cmds,
         paste0("python ", shQuote(file.path(py_dir, "interp_pts_to_grd.py")),
-               " -p ", nom_Rast, ".csv -m ", grd_rel, " -o ", out_grd,
+               " -p ", src_pts, " -m ", grd_rel, " -o ", out_grd,
                " -n ", as.character(contour$NINTERPMNT),
                ifelse(exists("is_python_gpu") && !is_python_gpu(), " --cpu", "")),
         paste0("if not exist ", out_grd, " exit /b 1")
@@ -37,7 +40,8 @@ Etape2_PPutils_GMSH=function()
   if (!file.exists(file.path(dsnlayerC, msh_rel))) { cat("GMSH ne fonctionne pas"); browser() }
   if (!file.exists(file.path(dsnlayerC, grd_rel))) { cat("msh_to_grd ne fonctionne pas"); browser() }
   for (nom_Rast in cbind(nom_MNT, "CN", "Friction")) {
-    if (file.exists(file.path(dsnlayerC, paste0(nom_Rast, ".csv"))) &&
+    if ((file.exists(file.path(dsnlayerC, paste0(nom_Rast, ".tif"))) ||
+         file.exists(file.path(dsnlayerC, paste0(nom_Rast, ".csv")))) &&
         !file.exists(file.path(dsnlayerC, paste0(nom_maillage, "_", nom_Rast, ".grd")))) {
       cat(nom_Rast, " interp_pts_to_grd ne fonctionne pas"); browser()
     }

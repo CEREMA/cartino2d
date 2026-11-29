@@ -58,6 +58,35 @@ fun_export_csv_grass <- function(raster_input, csv_output, SecteurGRASS, BatGRAS
   }
 }
 
+fun_export_tif_grass <- function(raster_input, tif_output, SecteurGRASS, BatGRASS) {
+  cmd <- paste0(
+    "r.out.gdal --quiet --overwrite -c -f input=", raster_input,
+    " output=", shQuote(tif_output),
+    " type=Float32 format=GTiff createopt=", shQuote("COMPRESS=LZW"),
+    " nodata=-9999"
+  )
+
+  tentative <- 1
+  ok <- FALSE
+
+  while (!ok && tentative <= 3) {
+    system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
+    Sys.sleep(0.2)
+    if (file.exists(tif_output) && file.info(tif_output)$size > 0) {
+      ok <- TRUE
+    } else {
+      cat("[Attente/Retry] Fichier TIF vide (tentative", tentative, ") :", basename(tif_output), "\n")
+      if (file.exists(tif_output)) unlink(tif_output)
+      Sys.sleep(1)
+      tentative <- tentative + 1
+    }
+  }
+
+  if (!ok) {
+    stop(paste("ERREUR FATALE : Impossible de générer le TIF non vide :", tif_output))
+  }
+}
+
 # Travail sur les contours d'Exzeco pour réaliser les points de contrainte et sur les limites du domaine
 Etape1_Contour = function(dsnlayer, contour, crs)
 {
@@ -1133,10 +1162,8 @@ Etape1_MNT = function(dsnlayerC,
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))  
   
   # Lignes 1073-1076 de Cartino2D_Etape01_Contrainte_MNT_GEO.R :
-  nomcsv = paste0(dsnlayerC, "/", nom_MNT, ".csv")
-  # cmd = paste0("r.out.xyz --quiet --overwrite input=", MNTFinalRond, " output=", nomcsv, " separator=comma")
-  # print(cmd); system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
-  fun_export_csv_grass(MNTFinalRond, nomcsv, SecteurGRASS, BatGRASS)
+  nomtif = paste0(dsnlayerC, "/", nom_MNT, ".tif")
+  fun_export_tif_grass(MNTFinalRond, nomtif, SecteurGRASS, BatGRASS)
   # Gestion des CN et Friction
   if (is.na(as.numeric(contour$CN)) == TRUE)
   {
@@ -1370,16 +1397,8 @@ Etape1_CNFriction = function(NomParamH,
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
   
   
-  nomcsv = paste0(dsnlayerC, "/", NomParamH, ".csv")
-  # cmd = paste0("r.out.xyz --quiet --overwrite input=", NomParamH_patch, " output=", nomcsv, " separator=comma")
-  # print(cmd); system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
-  fun_export_csv_grass(NomParamH_patch, nomcsv, SecteurGRASS, BatGRASS)
-  # Sécurité : si GRASS a eu un hoquet, on retente une fois après une micro-pause
-  if (!file.exists(nomcsv)) {
-    cat(">>> Tentative de récupération pour :", nomcsv, "\n")
-    Sys.sleep(0.5)
-    system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
-  }
+  nomtif = paste0(dsnlayerC, "/", NomParamH, ".tif")
+  fun_export_tif_grass(NomParamH_patch, nomtif, SecteurGRASS, BatGRASS)
 }
 
 Etape1_fn <- function(skip_to_next)
