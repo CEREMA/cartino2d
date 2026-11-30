@@ -1193,6 +1193,8 @@ Etape4_fn <- function(){
       }
       cas_name_ <- Etape4_Cas_Hyeto(dsnlayerC, nom_Cas, dsnPluie, contour)
       name_cas_all <- append(name_cas_all,cas_name_)
+      cc_cas_ <- Etape4_CC(dsnlayerC, contour)
+      if (length(cc_cas_) > 0) name_cas_all <- unique(c(name_cas_all, cc_cas_))
       
       if(file.exists(file.path(dsnlayerC,"casfiles.txt"))) file.remove(file.path(dsnlayerC,"casfiles.txt"))
       writeLines(name_cas_all,file.path(dsnlayerC,"casfiles.txt"))
@@ -1216,6 +1218,8 @@ Etape4_fn_parallel <- function(){
     
     cas_name_ <- Etape4_Cas_Hyeto(dsnlayerC, nom_Cas, dsnPluie, contour)
     name_cas_all <- append(name_cas_all,cas_name_)
+    cc_cas_ <- Etape4_CC(dsnlayerC, contour)
+    if (length(cc_cas_) > 0) name_cas_all <- unique(c(name_cas_all, cc_cas_))
     if(file.exists(file.path(dsnlayerC,"casfiles.txt"))) file.remove(file.path(dsnlayerC,"casfiles.txt"))
     
     writeLines(name_cas_all,file.path(dsnlayerC,"casfiles.txt"))
@@ -1227,4 +1231,156 @@ Etape4_fn_parallel <- function(){
     
     
   }
+}
+
+# ==============================================================================
+# Etape 4CC : Génération de scénarios Changement Climatique (attributs CC, CCS1...)
+# ==============================================================================
+c2d_scale_rain_file <- function(src_path, dst_path, coef) {
+  lines <- readLines(src_path, warn = FALSE)
+  if (length(lines) == 0) return(invisible(FALSE))
+
+  # Détection de la ligne #HYETOGRAPH FILE (ou #T (s)) pour ne pas modifier l'en-tête SCS/SWI
+  idx_hyeto <- grep("^#\\s*HYETOGRAPH", lines, ignore.case = TRUE)
+  start_idx <- if (length(idx_hyeto) > 0) idx_hyeto[1] + 1L else 1L
+
+  out <- lines
+  if (start_idx <= length(lines)) {
+    for (i in start_idx:length(lines)) {
+      ln <- trimws(lines[i])
+      if (!nzchar(ln) || startsWith(ln, "#")) next
+      toks <- strsplit(ln, "\\s+")[[1]]
+      if (length(toks) >= 2) {
+        vals <- suppressWarnings(as.numeric(toks[-1]))
+        if (!any(is.na(vals))) {
+          scaled <- vals * coef
+          out[i] <- paste(c(toks[1], formatC(scaled, format = "g", digits = 8)), collapse = " ")
+        }
+      }
+    }
+  }
+  writeLines(out, dst_path)
+  invisible(TRUE)
+}
+
+c2d_scale_liq_file <- function(src_path, dst_path, coef) {
+  lines <- readLines(src_path, warn = FALSE)
+  if (length(lines) == 0) return(invisible(FALSE))
+
+  # Trouver les colonnes Q(...) dans la ligne d'en-tête (ex: T Q(1) SL(2))
+  q_cols <- integer(0)
+  for (ln in lines) {
+    tr <- trimws(ln)
+    if (!nzchar(tr) || startsWith(tr, "#")) next
+    toks <- strsplit(tr, "\\s+")[[1]]
+    if (any(grepl("^T$", toks, ignore.case = TRUE))) {
+      q_cols <- which(grepl("^Q\\(", toks, ignore.case = TRUE))
+      break
+    }
+  }
+  if (length(q_cols) == 0) {
+    file.copy(src_path, dst_path, overwrite = TRUE)
+    return(invisible(TRUE))
+  }
+
+  out <- lines
+  for (i in seq_along(lines)) {
+    tr <- trimws(lines[i])
+    if (!nzchar(tr) || startsWith(tr, "#")) next
+    toks <- strsplit(tr, "\\s+")[[1]]
+    if (length(toks) >= max(q_cols) && !is.na(suppressWarnings(as.numeric(toks[1])))) {
+      for (jc in q_cols) {
+        v <- suppressWarnings(as.numeric(toks[jc]))
+        if (!is.na(v)) toks[jc] <- formatC(v * coef, format = "g", digits = 8)
+      }
+      out[i] <- paste(toks, collapse = " ")
+    }
+  }
+  writeLines(out, dst_path)
+  invisible(TRUE)
+}
+
+Etape4_CC <- function(dsnlayerC, contour) {
+  if (!("CC" %in% names(contour))) return(character(0))
+  cc_val <- suppressWarnings(as.numeric(contour$CC[1]))
+  if (is.na(cc_val) || cc_val != 1) return(character(0))
+
+  ccs_cols <- grep("^CCS[0-9]+$", names(contour), value = TRUE)
+  if (length(ccs_cols) == 0) return(character(0))
+  ccs_nums <- as.integer(sub("^CCS", "", ccs_cols))
+  ccs_cols <- ccs_cols[order(ccs_nums)]
+
+  coefs <- numeric(0)
+  for (col in ccs_cols) {
+    v <- suppressWarnings(as.numeric(contour[[col]][1]))
+    if (!is.na(v) && v > 0 && abs(v - 1.0) > 1e-6) coefs <- c(coefs, v)
+  }
+  if (length(coefs) == 0) return(character(0))
+
+  all_cas <- list.files(dsnlayerC, pattern = "\\.cas$", full.names = FALSE)
+  base_cas <- all_cas[all_cas != "Cartino2D.cas" & !grepl("CC-?[0-9]+\\.cas$", all_cas)]
+  if (length(base_cas) == 0) return(character(0))
+
+  created_cas <- character(0)
+  extract_val <- function(lines, key) {
+    idx <- grep(paste0("^\\s*", key, "\\s*="), lines, ignore.case = TRUE)
+    if (length(idx) == 0) return(NULL)
+    val <- sub(paste0("^\\s*", key, "\\s*=\\s*"), "", lines[idx[1]], ignore.case = TRUE)
+    val <- trimws(gsub("['\"]", "", val))
+    if (!nzchar(val)) return(NULL)
+    list(idx = idx[1], val = val)
+  }
+
+  for (coef in coefs) {
+    pct <- round((coef - 1.0) * 100)
+    suf <- paste0("CC", pct)
+    cat("[Étape 4CC] Génération scénario", suf, "(x", coef, ") pour", length(base_cas), "cas...\n")
+
+    for (cas_fn in base_cas) {
+      cas_src <- file.path(dsnlayerC, cas_fn)
+      cas_lines <- readLines(cas_src, warn = FALSE)
+      cas_base <- tools::file_path_sans_ext(cas_fn)
+      cas_dst_fn <- paste0(cas_base, suf, ".cas")
+      cas_dst <- file.path(dsnlayerC, cas_dst_fn)
+
+      # 1. Pluie (FORMATTED DATA FILE 1)
+      f1 <- extract_val(cas_lines, "FORMATTED DATA FILE 1")
+      if (!is.null(f1)) {
+        rain_src <- file.path(dsnlayerC, f1$val)
+        if (file.exists(rain_src)) {
+          rain_ext <- tools::file_ext(f1$val)
+          rain_base <- tools::file_path_sans_ext(f1$val)
+          rain_dst_fn <- paste0(rain_base, suf, ".", rain_ext)
+          c2d_scale_rain_file(rain_src, file.path(dsnlayerC, rain_dst_fn), coef)
+          cas_lines[f1$idx] <- paste0("FORMATTED DATA FILE 1 = '", rain_dst_fn, "'")
+        }
+      }
+
+      # 2. Débits liquides (LIQUID BOUNDARIES FILE)
+      fliq <- extract_val(cas_lines, "LIQUID BOUNDARIES FILE")
+      if (!is.null(fliq)) {
+        liq_src <- file.path(dsnlayerC, fliq$val)
+        if (file.exists(liq_src)) {
+          liq_ext <- tools::file_ext(fliq$val)
+          liq_base <- tools::file_path_sans_ext(fliq$val)
+          liq_dst_fn <- paste0(liq_base, suf, ".", liq_ext)
+          c2d_scale_liq_file(liq_src, file.path(dsnlayerC, liq_dst_fn), coef)
+          cas_lines[fliq$idx] <- paste0("LIQUID BOUNDARIES FILE = '", liq_dst_fn, "'")
+        }
+      }
+
+      # 3. Fichier résultats (RESULTS FILE)
+      fres <- extract_val(cas_lines, "RESULTS FILE")
+      if (!is.null(fres)) {
+        res_ext <- tools::file_ext(fres$val)
+        res_base <- tools::file_path_sans_ext(fres$val)
+        res_dst_fn <- paste0(res_base, suf, ".", res_ext)
+        cas_lines[fres$idx] <- paste0("RESULTS FILE = '", res_dst_fn, "'")
+      }
+
+      writeLines(cas_lines, cas_dst)
+      created_cas <- c(created_cas, cas_dst_fn)
+    }
+  }
+  return(created_cas)
 }
