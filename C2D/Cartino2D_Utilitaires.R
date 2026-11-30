@@ -382,6 +382,13 @@ copie_prerequis = function()
   file.copy(file.path(chem_routine,"C2D",Doss_Base, qmlcasqgz),
             file.path(dsnlayerC, qmlcasqgz))
   
+  maj_user_fortran(dsnlayerC)
+}
+
+# Mise à jour (écrasement) des User Fortran du secteur depuis _Cartino2D_PreRequis
+# Appelée à l'étape 1 (copie_prerequis) et au début de l'étape 4 pour intégrer d'éventuelles évolutions
+maj_user_fortran = function(dsnlayerC)
+{
   is_v91 <- is_telemac_v91()
   
   for (USER_FORTRAN in c("USER_FORTRAN_PH","USER_FORTRAN_PS"))
@@ -403,7 +410,7 @@ copie_prerequis = function()
     qmlcasqgz = list.files(dir_fortran_src)
     
     if(is.na(contour$OH)){
-      qmlcasqgz <- qmlcasqgz[-which(qmlcasqgz=="buse.f" | qmlcasqgz=="debsce.f" )]
+      qmlcasqgz <- qmlcasqgz[!(qmlcasqgz %in% c("buse.f", "debsce.f"))]
     }
     file.copy(
       file.path(dir_fortran_src, qmlcasqgz),
