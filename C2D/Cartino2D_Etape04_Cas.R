@@ -1242,7 +1242,32 @@ c2d_scale_rain_file <- function(src_path, dst_path, coef) {
   lines <- readLines(src_path, warn = FALSE)
   if (length(lines) == 0) return(invisible(FALSE))
 
-  # Détection de la ligne #HYETOGRAPH FILE (ou #T (s)) pour ne pas modifier l'en-tête SCS/SWI
+  # Cas 1 : Pluie spatialisée (ligne 1 '#Pluie ... spatialisee', ligne 2 'N_PTS,N_TIMES',
+  # puis N_PTS lignes 'X,Y', puis N_TIMES lignes 'T, v1, v2, ...')
+  if (length(lines) >= 3 && grepl("^\\s*[0-9]+\\s*,\\s*[0-9]+\\s*$", lines[2])) {
+    dims <- as.integer(strsplit(trimws(lines[2]), "\\s*,\\s*")[[1]])
+    n_pts <- dims[1]
+    start_t <- 3L + n_pts
+    out <- lines
+    if (start_t <= length(lines)) {
+      for (i in start_t:length(lines)) {
+        ln <- trimws(lines[i])
+        if (!nzchar(ln) || startsWith(ln, "#")) next
+        toks <- strsplit(ln, "\\s*,\\s*")[[1]]
+        if (length(toks) >= 2) {
+          vals <- suppressWarnings(as.numeric(toks[-1]))
+          if (!any(is.na(vals))) {
+            scaled <- vals * coef
+            out[i] <- paste(c(toks[1], formatC(scaled, format = "g", digits = 10)), collapse = ", ")
+          }
+        }
+      }
+    }
+    writeLines(out, dst_path)
+    return(invisible(TRUE))
+  }
+
+  # Cas 2 : Hyétogramme tabulé standard (#HYETOGRAPH FILE, séparateur espace)
   idx_hyeto <- grep("^#\\s*HYETOGRAPH", lines, ignore.case = TRUE)
   start_idx <- if (length(idx_hyeto) > 0) idx_hyeto[1] + 1L else 1L
 
