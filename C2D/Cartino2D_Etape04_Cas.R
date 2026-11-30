@@ -650,7 +650,8 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       # Gestion des ouvrages
       if (file.exists(file.path(dsnlayerC,"OuvHydrau_Select.txt"))==TRUE)
       {
-        OuvHydrau=st_read(file.path(dsnlayerC, "OuvHydrau_Select.gpkg"), quiet = TRUE)
+        oh_vec_path <- c2d_find_vec(dsnlayerC, "OuvHydrau_Select")
+        OuvHydrau=st_read(oh_vec_path, quiet = TRUE)
         if(abaques==TRUE){
           lg=length(Lignes)
           
@@ -684,9 +685,10 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       # Gestion des sections de controle
       Gestion_Sections_Controle(dsnlayer,dsnlayerC,contour,0)
       
-      if (file.exists(file.path(dsnlayerC,"SectControl_Select.gpkg"))==TRUE)
+      sc_vec_path <- c2d_find_vec(dsnlayerC, "SectControl_Select")
+      if (!is.null(sc_vec_path))
       {
-        SectControl=st_read(file.path(dsnlayerC,"SectControl_Select.gpkg"), quiet = TRUE) 
+        SectControl=st_read(sc_vec_path, quiet = TRUE) 
         
         if(Type=="EVTS"){
           nom_exp_SC=paste0(substr(hyeto_nom,9,nchar(hyeto_nom)-4),'SC.txt')
@@ -730,7 +732,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         # Ecriture dans le fichier .cas
         if(newmethodsc==TRUE){
           
-          choosen_sec <- st_read(file.path(dsnlayerC, "SectControl_Select.gpkg"), quiet = TRUE) 
+          choosen_sec <- st_read(sc_vec_path, quiet = TRUE) 
           
           coords_line <- st_coordinates(choosen_sec)
           if(is.numeric(contour$Exzeco)){

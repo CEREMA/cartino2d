@@ -351,6 +351,26 @@ is_telemac_v91 = function()
   return(FALSE)
 }
 
+# Résolution rétrocompatible vecteur (.gpkg prioritaire, repli .shp pour anciens dossiers)
+c2d_find_vec = function(dir, base_name)
+{
+  p_gpkg <- file.path(dir, paste0(base_name, ".gpkg"))
+  if (file.exists(p_gpkg)) return(p_gpkg)
+  p_shp <- file.path(dir, paste0(base_name, ".shp"))
+  if (file.exists(p_shp)) return(p_shp)
+  return(NULL)
+}
+
+# Résolution rétrocompatible raster (.gpkg prioritaire, repli .tif / .asc pour anciens dossiers)
+c2d_find_rast = function(dir, base_name)
+{
+  for (ext in c(".gpkg", ".tif", ".asc")) {
+    p <- file.path(dir, paste0(base_name, ext))
+    if (file.exists(p)) return(p)
+  }
+  return(NULL)
+}
+
 copie_prerequis = function()
 {
   if (file.exists(dsnlayerC)==F){dir.create(dsnlayerC, recursive = T)}

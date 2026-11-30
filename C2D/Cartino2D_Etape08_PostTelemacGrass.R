@@ -51,7 +51,9 @@ Etape10_PostTelemacGrass=function()
         }
         if (file.exists(paste0(dsnlayerC,"\\",nomres,"_",extsortieASC[length(extsortieASC)],".gpkg"))==FALSE)
         { 
-          cmd=paste0("v.in.ogr -o --quiet --overwrite input=",file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul,".gpkg"))," output=",nom_STEP2_Zone_Valid_Calcul)
+          valid_vec_path <- c2d_find_vec(dsnlayerC, nom_STEP2_Zone_Valid_Calcul)
+          if (is.null(valid_vec_path)) valid_vec_path <- file.path(dsnlayerC, paste0(nom_STEP2_Zone_Valid_Calcul, ".gpkg"))
+          cmd=paste0("v.in.ogr -o --quiet --overwrite input=",valid_vec_path," output=",nom_STEP2_Zone_Valid_Calcul)
           print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
           
           
@@ -71,7 +73,7 @@ Etape10_PostTelemacGrass=function()
             
             if(!(is.na(contour$SourceDeb) | nchar(contour$SourceDeb)==0))
             {
-              contour_valide <- st_read(file.path(dsnlayerC,paste0(nom_STEP2_Zone_Valid_Calcul,".gpkg")))
+              contour_valide <- st_read(valid_vec_path)
               
               contour_valide <- st_buffer(contour_valide,-(as.numeric(contour$Exzeco)/4))
               
@@ -220,7 +222,8 @@ Etape10_PostTelemacGrass=function()
               25
             }
             if (extsortieASC[iparam] == "Bottom_m" && creusement_val != 0) {
-              shp_oh_path = file.path(dsnlayerC, "OuvHydrau_PtDebFin.gpkg")
+              shp_oh_path = c2d_find_vec(dsnlayerC, "OuvHydrau_PtDebFin")
+              if (is.null(shp_oh_path)) shp_oh_path = file.path(dsnlayerC, "OuvHydrau_PtDebFin.gpkg")
               
               # Chercher le fichier VRT du MNT naturel (nom_MNT.vrt ou MNT.vrt)
               mnt_ref_file = file.path(dsnlayerC, paste0(nom_MNT, ".vrt"))
