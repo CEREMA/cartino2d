@@ -1183,6 +1183,7 @@ Etape4_fn <- function(){
     if(ETAPE[4] == 1){
       cat("\014")
       cat("ETAPE 4 - Traitement de: ",contour$NOM,"\n")
+      maj_user_fortran(dsnlayerC)
       
       name_cas_all <- c()
       if(abaques==TRUE){
@@ -1213,6 +1214,7 @@ Etape4_fn_parallel <- function(){
   if(ETAPE[4] == 1){
     cat("\014")
     cat("ETAPE 4 - Traitement de: ",contour$NOM,"\n")
+    maj_user_fortran(dsnlayerC)
     
     name_cas_all <- c()
     
