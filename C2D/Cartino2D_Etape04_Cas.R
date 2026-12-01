@@ -1374,7 +1374,7 @@ Etape4_CC <- function(dsnlayerC, contour) {
       cas_dst_fn <- paste0(cas_base, suf, ".cas")
       cas_dst <- file.path(dsnlayerC, cas_dst_fn)
 
-      # 1. Pluie (FORMATTED DATA FILE 1 ou 2, FR ou EN)
+      # 1. Pluie (FORMATTED DATA FILE 1 ou 2, FR ou EN -> toujours réécrit en FORMATTED DATA FILE 1)
       f_rain <- extract_val(cas_lines, c("FORMATTED DATA FILE 1", "FORMATTED DATA FILE 2",
                                          "FICHIER DE DONNEES FORMATE 1", "FICHIER DE DONNEES FORMATE 2"))
       if (!is.null(f_rain)) {
@@ -1384,7 +1384,7 @@ Etape4_CC <- function(dsnlayerC, contour) {
           rain_base <- tools::file_path_sans_ext(basename(rain_src))
           rain_dst_fn <- paste0(rain_base, suf, ".", rain_ext)
           c2d_scale_rain_file(rain_src, file.path(dsnlayerC, rain_dst_fn), coef)
-          cas_lines[f_rain$idx] <- paste0(f_rain$key, " = '", rain_dst_fn, "'")
+          cas_lines[f_rain$idx] <- paste0("FORMATTED DATA FILE 1 = '", rain_dst_fn, "'")
         } else {
           cat("[Étape 4CC] ATTENTION : fichier pluie introuvable :", f_rain$val, "\n")
         }
@@ -1410,6 +1410,24 @@ Etape4_CC <- function(dsnlayerC, contour) {
         res_base <- tools::file_path_sans_ext(basename(fres$val))
         res_dst_fn <- paste0(res_base, suf, ".", res_ext)
         cas_lines[fres$idx] <- paste0(fres$key, " = '", res_dst_fn, "'")
+      }
+
+      # 4. Titre (TITLE)
+      ftit <- extract_val(cas_lines, c("TITLE", "TITRE"))
+      if (!is.null(ftit)) {
+        cas_lines[ftit$idx] <- paste0(ftit$key, " = '", ftit$val, suf, "'")
+      }
+
+      # 5. Sections de contrôle (SECTIONS OUTPUT FILE)
+      fsec <- extract_val(cas_lines, c("SECTIONS OUTPUT FILE", "FICHIER DE SORTIE DES SECTIONS DE CONTROLE"))
+      if (!is.null(fsec)) {
+        sec_fn <- basename(fsec$val)
+        sec_dst_fn <- if (grepl("SC\\.txt$", sec_fn, ignore.case = TRUE)) {
+          sub("SC\\.txt$", paste0(suf, "SC.txt"), sec_fn, ignore.case = TRUE)
+        } else {
+          paste0(tools::file_path_sans_ext(sec_fn), suf, ".", tools::file_ext(sec_fn))
+        }
+        cas_lines[fsec$idx] <- paste0(fsec$key, " = '", sec_dst_fn, "'")
       }
 
       writeLines(cas_lines, cas_dst)
