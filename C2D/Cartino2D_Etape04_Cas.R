@@ -4,6 +4,7 @@
 
 Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
 {
+  cas_name <- character(0)
   # Il faudrait gérer la vérif de dsnpluie
   NomUnivar=file.path(dsnlayerC,"univar.txt")
   if (file.exists(NomUnivar)==T){
