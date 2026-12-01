@@ -37,6 +37,10 @@ analyser_sortie_telemac <- function(fichier_sortie) {
       ERR_VOL_MAX = NA_real_,
       ERR_VOL_CUMUL = NA_real_,
       VOL_NEGATIF = FALSE,
+      Q_SORTIE_MAX = NA_real_,
+      VOL_AJOUTE = NA_real_,
+      RATIO_Q_VOL = NA_real_,
+      NB_PICS_Q = 0L,
       CONFIANCE = 0,
       STATUT = "INSTABLE",
       CAUSES = "Fichier .sortie vide ou illisible",
@@ -117,6 +121,64 @@ analyser_sortie_telemac <- function(fichier_sortie) {
     lignes, ignore.case = TRUE
   ))
 
+  # 6b. Debit de sortie (FLUX BOUNDARY) et coherence avec le volume ajoute
+  q_sortie_max <- NA_real_
+  vol_ajoute <- NA_real_
+  vol_init <- NA_real_
+  vol_entre <- NA_real_
+  ratio_q_vol <- NA_real_
+  nb_pics_q <- 0L
+  vol_sorti_incoherent <- FALSE
+
+  extract_last_val <- function(pat) {
+    ll <- lignes[grepl(pat, lignes, ignore.case = TRUE)]
+    if (length(ll) == 0) return(NA_real_)
+    s <- sub(".*:\\s*([+-]?[0-9.]+[EeDd]?[+-]?[0-9]*).*", "\\1", tail(ll, 1))
+    suppressWarnings(as.numeric(gsub("[Dd]", "E", s)))
+  }
+  vol_init <- extract_last_val("INITIAL VOLUME|VOLUME INITIAL")
+  vol_ajoute <- extract_last_val("VOLUME ADDED BY SOURCE TERM|VOLUME AJOUTE PAR TERME SOURCE")
+  vol_entre <- extract_last_val("VOLUME THAT ENTERED THE DOMAIN|VOLUME ENTRE DANS LE DOMAINE")
+
+  idx_flux <- grep("FLUX BOUNDARY|FLUX FRONTIERE", lignes, ignore.case = TRUE)
+  if (length(idx_flux) > 0) {
+    vals_flux_str <- sub(".*:\\s*([+-]?[0-9.]+[EeDd]?[+-]?[0-9]*).*", "\\1", lignes[idx_flux])
+    vals_flux <- suppressWarnings(as.numeric(gsub("[Dd]", "E", vals_flux_str)))
+    ok_f <- !is.na(vals_flux)
+    idx_flux <- idx_flux[ok_f]
+    vals_flux <- vals_flux[ok_f]
+
+    if (length(vals_flux) > 0) {
+      # Regrouper les frontieres d'un meme pas de temps (lignes consecutives)
+      grp <- cumsum(c(TRUE, diff(idx_flux) > 2L))
+      q_out_t <- tapply(vals_flux, grp, function(v) sum(abs(v[v < 0])))
+      q_out_t <- as.numeric(q_out_t)
+      q_sortie_max <- max(c(0, q_out_t, abs(vals_flux[vals_flux < 0])), na.rm = TRUE)
+
+      # Detection de pics / oscillations brutales sur la serie Q_out(t)
+      if (length(q_out_t) >= 5) {
+        q_med <- stats::median(q_out_t[q_out_t > 0], na.rm = TRUE)
+        if (!is.finite(q_med)) q_med <- 0
+        seuil_saut <- max(100, 10 * q_med)
+        dq <- abs(diff(q_out_t))
+        nb_pics_q <- sum(dq > seuil_saut)
+      }
+    }
+  }
+
+  # Coherence debit de sortie vs volume disponible (initial + source)
+  vol_dispo <- sum(c(if (is.finite(vol_init)) max(0, vol_init) else 0,
+                     if (is.finite(vol_ajoute)) max(0, vol_ajoute) else 0))
+  if (is.finite(q_sortie_max) && vol_dispo > 1000) {
+    # Fraction du volume total disponible evacuee en 60 secondes au pic de debit
+    ratio_q_vol <- (q_sortie_max * 60) / vol_dispo
+  }
+  if (is.finite(vol_entre) && vol_entre < 0 && vol_dispo > 1000) {
+    if (abs(vol_entre) > 1.5 * vol_dispo) {
+      vol_sorti_incoherent <- TRUE
+    }
+  }
+
   # 7. Calcul du score de confiance (0-100) et du statut
   score <- 100
   causes <- character(0)
@@ -182,6 +244,36 @@ analyser_sortie_telemac <- function(fichier_sortie) {
     causes <- c(causes, sprintf("Pas de temps/CFL critique x%d", nb_dt_min_warn))
   }
 
+  if (is.finite(q_sortie_max) && q_sortie_max > 10000) {
+    score <- score - 50
+    critique <- TRUE
+    causes <- c(causes, sprintf("Debit sortie aberrant (%.0f m3/s)", q_sortie_max))
+  }
+
+  if (is.finite(ratio_q_vol) && ratio_q_vol > 1.0) {
+    score <- score - 50
+    critique <- TRUE
+    causes <- c(causes, sprintf("Debit sortie incoherent vs volume (Qmax*60s/V=%.2f)", ratio_q_vol))
+  } else if (is.finite(ratio_q_vol) && ratio_q_vol > 0.25) {
+    score <- score - 20
+    causes <- c(causes, sprintf("Debit sortie eleve vs volume (Qmax*60s/V=%.2f)", ratio_q_vol))
+  }
+
+  if (vol_sorti_incoherent) {
+    score <- score - 50
+    critique <- TRUE
+    causes <- c(causes, "Volume sorti > 1.5x volume disponible")
+  }
+
+  if (nb_pics_q >= 3L) {
+    score <- score - 40
+    critique <- TRUE
+    causes <- c(causes, sprintf("Oscillations debit sortie x%d", nb_pics_q))
+  } else if (nb_pics_q > 0L) {
+    score <- score - 15
+    causes <- c(causes, sprintf("Pic debit sortie x%d", nb_pics_q))
+  }
+
   score <- max(0, min(100, score))
   statut <- if (critique || score < 50) {
     "INSTABLE"
@@ -204,6 +296,10 @@ analyser_sortie_telemac <- function(fichier_sortie) {
     ERR_VOL_MAX = err_vol_max,
     ERR_VOL_CUMUL = err_vol_cumul,
     VOL_NEGATIF = vol_negatif,
+    Q_SORTIE_MAX = q_sortie_max,
+    VOL_AJOUTE = vol_ajoute,
+    RATIO_Q_VOL = ratio_q_vol,
+    NB_PICS_Q = as.integer(nb_pics_q),
     CONFIANCE = as.numeric(score),
     STATUT = statut,
     CAUSES = if (length(causes) > 0) paste(causes, collapse = " ; ") else "OK",
@@ -243,6 +339,7 @@ Etape16_VerifStabilite <- function(dsnlayer, nomlayerC, EPSG = 2154, inclure_a_v
   nb_averif <- integer(n_sect)
   nb_instable <- integer(n_sect)
   err_vol_max_sect <- rep(NA_real_, n_sect)
+  q_sortie_max_sect <- rep(NA_real_, n_sect)
   scenarios_instables_txt <- rep("", n_sect)
   diagnostic_txt <- rep("", n_sect)
 
@@ -297,6 +394,9 @@ Etape16_VerifStabilite <- function(dsnlayer, nomlayerC, EPSG = 2154, inclure_a_v
     errs <- errs[is.finite(errs)]
     if (length(errs) > 0) err_vol_max_sect[i] <- max(errs)
 
+    qs <- res_df$Q_SORTIE_MAX[is.finite(res_df$Q_SORTIE_MAX)]
+    if (length(qs) > 0) q_sortie_max_sect[i] <- max(qs)
+
     if (nb_instable[i] > 0) {
       stab_statut[i] <- "INSTABLE"
     } else if (nb_averif[i] > 0) {
@@ -327,6 +427,7 @@ Etape16_VerifStabilite <- function(dsnlayer, nomlayerC, EPSG = 2154, inclure_a_v
   secteurs_verif$NB_AVERIF <- nb_averif
   secteurs_verif$NB_INSTABLE <- nb_instable
   secteurs_verif$ERR_VOL_MAX <- err_vol_max_sect
+  secteurs_verif$Q_SORTIE_MAX <- q_sortie_max_sect
   secteurs_verif$SCENARIOS_INSTABLES <- scenarios_instables_txt
   secteurs_verif$DIAGNOSTIC <- diagnostic_txt
 
