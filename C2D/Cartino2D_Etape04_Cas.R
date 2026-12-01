@@ -1328,6 +1328,59 @@ c2d_scale_liq_file <- function(src_path, dst_path, coef) {
   invisible(TRUE)
 }
 
+c2d_get_t2d_dico_keys <- function() {
+  if (exists(".c2d_t2d_dico_keys_cache", envir = .GlobalEnv)) {
+    return(get(".c2d_t2d_dico_keys_cache", envir = .GlobalEnv))
+  }
+  if (!exists("telemac_folder", envir = .GlobalEnv)) return(NULL)
+  tf <- as.character(get("telemac_folder", envir = .GlobalEnv))[1]
+  dico_path <- file.path(tf, "dictionaries", "telemac2d.dico")
+  if (!file.exists(dico_path)) {
+    cands <- list.files(tf, pattern = "^telemac2d\\.dico$", recursive = TRUE, full.names = TRUE)
+    if (length(cands) == 0) return(NULL)
+    dico_path <- cands[1]
+  }
+  dlines <- readLines(dico_path, warn = FALSE, encoding = "UTF-8")
+  nom_lines <- grep("^\\s*NOM1?\\s*=\\s*'", dlines, value = TRUE)
+  keys <- sub("^\\s*NOM1?\\s*=\\s*'(.*)'\\s*$", "\\1", nom_lines)
+  keys <- gsub("''", "'", keys, fixed = TRUE)
+  keys <- toupper(trimws(gsub("\\s+", " ", keys)))
+  keys <- unique(keys[nzchar(keys)])
+  assign(".c2d_t2d_dico_keys_cache", keys, envir = .GlobalEnv)
+  return(keys)
+}
+
+c2d_filter_cas_with_dico <- function(cas_lines) {
+  valid_keys <- c2d_get_t2d_dico_keys()
+  if (is.null(valid_keys) || length(valid_keys) == 0) return(cas_lines)
+  out <- character(0)
+  skip_next_cont <- FALSE
+  for (i in seq_along(cas_lines)) {
+    ln <- cas_lines[i]
+    tr <- trimws(ln)
+    if (skip_next_cont) {
+      skip_next_cont <- FALSE
+      if (startsWith(tr, "'") || startsWith(tr, "\"")) next
+    }
+    if (!nzchar(tr) || startsWith(tr, "/") || startsWith(tr, "&") || startsWith(tr, "'") || startsWith(tr, "\"")) {
+      out <- c(out, ln)
+      next
+    }
+    if (grepl("^\\s*[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 '\\-_/]*\\s*[:=]", ln)) {
+      raw_key <- sub("^\\s*([^:=]+?)\\s*[:=].*$", "\\1", ln)
+      norm_key <- toupper(trimws(gsub("\\s+", " ", raw_key)))
+      if (!(norm_key %in% valid_keys)) {
+        cat("[Étape 4CC] Mot-clé obsolète retiré :", norm_key, "\n")
+        rhs <- trimws(sub("^[^:=]+[:=]", "", ln))
+        if (!nzchar(rhs)) skip_next_cont <- TRUE
+        next
+      }
+    }
+    out <- c(out, ln)
+  }
+  return(out)
+}
+
 Etape4_CC <- function(dsnlayerC, contour) {
   if (!("CC" %in% names(contour))) return(character(0))
   cc_val <- suppressWarnings(as.numeric(contour$CC[1]))
@@ -1439,6 +1492,8 @@ Etape4_CC <- function(dsnlayerC, contour) {
         cas_lines[fsec$idx] <- format_cas_kv(fsec$key, sec_dst_fn)
       }
 
+      # 6. Compatibilité version TELEMAC (filtrage générique via telemac2d.dico)
+      cas_lines <- c2d_filter_cas_with_dico(cas_lines)
       writeLines(cas_lines, cas_dst)
       created_cas <- c(created_cas, cas_dst_fn)
     }
