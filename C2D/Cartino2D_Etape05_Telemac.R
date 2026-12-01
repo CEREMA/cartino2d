@@ -10,12 +10,15 @@
 
 ######################## Détection des fichiers .res ###########################
 detect_res_files <- function(dir_from){
-  hyeto_files <- grep(pattern = "^(?=.*Sce)(?=.*cas$)|^(?=.*Hist)(?=.*cas$)|^(?!.*Evts)(?=.*Evt)(?=.*cas$)", 
-                      x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
-  spatial_files <- grep(pattern = "(?=.*Evts)(?=.*cas$)", 
-                        x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
-  shys_files <- grep(pattern = ".*SHYS.cas$|.*spPN.cas$|.*spPB.cas$", 
-                     x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
+  all_files <- list.files(path = dir_from, full.names = TRUE)
+  all_files <- all_files[tolower(basename(all_files)) != "cartino2d.cas"]
+  all_base <- basename(all_files)
+  hyeto_files <- all_files[grepl(pattern = "^(?=.*Sce)(?=.*cas$)|^(?=.*Hist)(?=.*cas$)|^(?!.*Evts)(?=.*Evt)(?=.*cas$)",
+                                 x = all_base, perl = TRUE)]
+  spatial_files <- all_files[grepl(pattern = "(?=.*Evts)(?=.*cas$)",
+                                   x = all_base, perl = TRUE)]
+  shys_files <- all_files[grepl(pattern = ".*SHYS.cas$|.*spPN.cas$|.*spPB.cas$",
+                                x = all_base, perl = TRUE)]
 
   cas_files <- c(hyeto_files,shys_files, spatial_files)
   
@@ -794,7 +797,7 @@ download_results <- function(){
   dir_from_down <- file.path(dir_cluster,contour$NOM)
   cas_files <- list.files(dir_to_down,pattern = "\\.cas$",full.names = FALSE)
   # cas_files <- cas_files[1:(length(cas_files)-1)]
-  casfiles <- casfiles[which(casfiles!="Cartino2D.cas")]
+  cas_files <- cas_files[which(tolower(cas_files)!="cartino2d.cas")]
   sortie_files <- tools::file_path_sans_ext(cas_files)
   for (ids in 1:length(cas_files)) {
     resf <- sortie_files[ids]
@@ -868,7 +871,7 @@ checksortie <- function(sct){
   dir_from_down <- file.path(dir_cluster,contour_$NOM)
   cas_files <- list.files(dir_to_down,pattern = "\\.cas$",full.names = FALSE)
   # cas_files <- cas_files[1:(length(cas_files)-1)]
-  casfiles <- casfiles[which(casfiles!="Cartino2D.cas")]
+  cas_files <- cas_files[which(tolower(cas_files)!="cartino2d.cas")]
   checkstrings <- c()
   checkjobs <- c()
   for (i in 1:(length(cas_files))) {
@@ -929,7 +932,7 @@ checkfinmerge <- function(secteur){
   dir_from_down <- file.path(dir_cluster,contour$NOM)
   cas_files <- list.files(dir_to_down,pattern = "\\.cas$",full.names = FALSE)
   # cas_files <- cas_files[1:(length(cas_files)-1)]
-  casfiles <- casfiles[which(casfiles!="Cartino2D.cas")]
+  cas_files <- cas_files[which(tolower(cas_files)!="cartino2d.cas")]
   sortie_files <- tools::file_path_sans_ext(cas_files)
   checkstrings <- c()
   for (i in 1:(length(cas_files))) {
