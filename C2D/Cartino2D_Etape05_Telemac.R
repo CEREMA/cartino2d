@@ -10,33 +10,43 @@
 
 ######################## Détection des fichiers .res ###########################
 detect_res_files <- function(dir_from){
+  all_files <- list.files(path = dir_from, full.names = TRUE)
   hyeto_files <- grep(pattern = "^(?=.*Sce)(?=.*cas$)|^(?=.*Hist)(?=.*cas$)|^(?!.*Evts)(?=.*Evt)(?=.*cas$)", 
-                      x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
+                      x = all_files, value = TRUE, perl = TRUE)
   spatial_files <- grep(pattern = "(?=.*Evts)(?=.*cas$)", 
-                        x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
-  shys_files <- grep(pattern = ".*SHYS.cas$|.*spPN.cas$|.*spPB.cas$", 
-                     x = list.files(path = dir_from,full.names = TRUE), value = TRUE, perl = TRUE)
+                        x = all_files, value = TRUE, perl = TRUE)
+  shys_files <- grep(pattern = ".*(SHYS|spPN|spPB)(CC-?[0-9]+)?\\.cas$", 
+                     x = all_files, value = TRUE, perl = TRUE)
 
-  cas_files <- c(hyeto_files,shys_files, spatial_files)
-  
-  res_files=c()
-  if (length(hyeto_files!=0)){
-    res_hyeto_files <- paste0("hyeto_",tools::file_path_sans_ext(basename(hyeto_files)),".res")
-    res_files=append(res_files, res_hyeto_files)
+  cas_files <- unique(c(hyeto_files, shys_files, spatial_files))
+
+  read_res_in_cas <- function(cas_path) {
+    if (!file.exists(cas_path)) return(NULL)
+    lns <- readLines(cas_path, warn = FALSE)
+    idx <- grep("^\\s*(RESULTS FILE|FICHIER DES RESULTATS)\\s*[:=]", lns, ignore.case = TRUE)
+    if (length(idx) == 0) return(NULL)
+    val <- sub("^\\s*(RESULTS FILE|FICHIER DES RESULTATS)\\s*[:=]\\s*", "", lns[idx[1]], ignore.case = TRUE)
+    val <- trimws(gsub("['\"]", "", val))
+    if (!nzchar(val)) return(NULL)
+    basename(val)
   }
-  if (length(spatial_files!=0)){
-    res_spatial_files <- paste0("spatial_",substr(tools::file_path_sans_ext(basename(spatial_files)),1,nchar(tools::file_path_sans_ext(basename(spatial_files))) - 2),".res")
-    res_files=append(res_files, res_spatial_files)
-  }
-  if (length(shys_files!=0)){
-    rac=basename(shys_files)
-    rac=substr(rac,nchar(rac)-7,nchar(rac)-4)
-    # OLD res_shys_files <- paste0("shyreg_spat_",substr(tools::file_path_sans_ext(basename(shys_files)),1,nchar(tools::file_path_sans_ext(basename(shys_files))) - 5),".res")    
-    res_shys_files <- paste0("shyreg_",rac,"_",substr(tools::file_path_sans_ext(basename(shys_files)),1,nchar(tools::file_path_sans_ext(basename(shys_files))) - 5),".res")
-    res_files=append(res_files, res_shys_files)
-  }
-  # res_files <- c(res_hyeto_files,res_shys_files, res_spatial_files)
-  res_files <- file.path(dsnlayerC,res_files)
+
+  res_files <- vapply(cas_files, function(cf) {
+    r <- read_res_in_cas(cf)
+    if (!is.null(r)) return(r)
+    bn <- basename(cf)
+    stem <- tools::file_path_sans_ext(bn)
+    if (cf %in% spatial_files) {
+      return(paste0("spatial_", substr(stem, 1, nchar(stem) - 2), ".res"))
+    }
+    if (cf %in% shys_files) {
+      rac <- substr(bn, nchar(bn) - 7, nchar(bn) - 4)
+      return(paste0("shyreg_", rac, "_", substr(stem, 1, nchar(stem) - 5), ".res"))
+    }
+    paste0("hyeto_", stem, ".res")
+  }, character(1), USE.NAMES = FALSE)
+
+  res_files <- if (length(res_files) > 0) file.path(dir_from, res_files) else character(0)
   res_cas_files <- list(res_files, cas_files)
   
   return(res_cas_files)
