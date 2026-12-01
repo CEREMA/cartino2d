@@ -1350,13 +1350,16 @@ Etape4_CC <- function(dsnlayerC, contour) {
   if (length(base_cas) == 0) return(character(0))
 
   created_cas <- character(0)
-  extract_val <- function(lines, key) {
-    idx <- grep(paste0("^\\s*", key, "\\s*="), lines, ignore.case = TRUE)
-    if (length(idx) == 0) return(NULL)
-    val <- sub(paste0("^\\s*", key, "\\s*=\\s*"), "", lines[idx[1]], ignore.case = TRUE)
-    val <- trimws(gsub("['\"]", "", val))
-    if (!nzchar(val)) return(NULL)
-    list(idx = idx[1], val = val)
+  extract_val <- function(lines, keys) {
+    for (key in keys) {
+      idx <- grep(paste0("^\\s*", key, "\\s*[:=]"), lines, ignore.case = TRUE)
+      if (length(idx) > 0) {
+        val <- sub(paste0("^\\s*", key, "\\s*[:=]\\s*"), "", lines[idx[1]], ignore.case = TRUE)
+        val <- trimws(gsub("['\"]", "", val))
+        if (nzchar(val)) return(list(idx = idx[1], key = key, val = val))
+      }
+    }
+    return(NULL)
   }
 
   for (coef in coefs) {
@@ -1371,39 +1374,42 @@ Etape4_CC <- function(dsnlayerC, contour) {
       cas_dst_fn <- paste0(cas_base, suf, ".cas")
       cas_dst <- file.path(dsnlayerC, cas_dst_fn)
 
-      # 1. Pluie (FORMATTED DATA FILE 1)
-      f1 <- extract_val(cas_lines, "FORMATTED DATA FILE 1")
-      if (!is.null(f1)) {
-        rain_src <- file.path(dsnlayerC, f1$val)
+      # 1. Pluie (FORMATTED DATA FILE 1 ou 2, FR ou EN)
+      f_rain <- extract_val(cas_lines, c("FORMATTED DATA FILE 1", "FORMATTED DATA FILE 2",
+                                         "FICHIER DE DONNEES FORMATE 1", "FICHIER DE DONNEES FORMATE 2"))
+      if (!is.null(f_rain)) {
+        rain_src <- if (file.exists(f_rain$val)) f_rain$val else file.path(dsnlayerC, basename(f_rain$val))
         if (file.exists(rain_src)) {
-          rain_ext <- tools::file_ext(f1$val)
-          rain_base <- tools::file_path_sans_ext(f1$val)
+          rain_ext <- tools::file_ext(rain_src)
+          rain_base <- tools::file_path_sans_ext(basename(rain_src))
           rain_dst_fn <- paste0(rain_base, suf, ".", rain_ext)
           c2d_scale_rain_file(rain_src, file.path(dsnlayerC, rain_dst_fn), coef)
-          cas_lines[f1$idx] <- paste0("FORMATTED DATA FILE 1 = '", rain_dst_fn, "'")
+          cas_lines[f_rain$idx] <- paste0(f_rain$key, " = '", rain_dst_fn, "'")
+        } else {
+          cat("[Étape 4CC] ATTENTION : fichier pluie introuvable :", f_rain$val, "\n")
         }
       }
 
       # 2. Débits liquides (LIQUID BOUNDARIES FILE)
-      fliq <- extract_val(cas_lines, "LIQUID BOUNDARIES FILE")
+      fliq <- extract_val(cas_lines, c("LIQUID BOUNDARIES FILE", "FICHIER DES FRONTIERES LIQUIDES"))
       if (!is.null(fliq)) {
-        liq_src <- file.path(dsnlayerC, fliq$val)
+        liq_src <- if (file.exists(fliq$val)) fliq$val else file.path(dsnlayerC, basename(fliq$val))
         if (file.exists(liq_src)) {
-          liq_ext <- tools::file_ext(fliq$val)
-          liq_base <- tools::file_path_sans_ext(fliq$val)
+          liq_ext <- tools::file_ext(liq_src)
+          liq_base <- tools::file_path_sans_ext(basename(liq_src))
           liq_dst_fn <- paste0(liq_base, suf, ".", liq_ext)
           c2d_scale_liq_file(liq_src, file.path(dsnlayerC, liq_dst_fn), coef)
-          cas_lines[fliq$idx] <- paste0("LIQUID BOUNDARIES FILE = '", liq_dst_fn, "'")
+          cas_lines[fliq$idx] <- paste0(fliq$key, " = '", liq_dst_fn, "'")
         }
       }
 
       # 3. Fichier résultats (RESULTS FILE)
-      fres <- extract_val(cas_lines, "RESULTS FILE")
+      fres <- extract_val(cas_lines, c("RESULTS FILE", "FICHIER DES RESULTATS"))
       if (!is.null(fres)) {
         res_ext <- tools::file_ext(fres$val)
-        res_base <- tools::file_path_sans_ext(fres$val)
+        res_base <- tools::file_path_sans_ext(basename(fres$val))
         res_dst_fn <- paste0(res_base, suf, ".", res_ext)
-        cas_lines[fres$idx] <- paste0("RESULTS FILE = '", res_dst_fn, "'")
+        cas_lines[fres$idx] <- paste0(fres$key, " = '", res_dst_fn, "'")
       }
 
       writeLines(cas_lines, cas_dst)
