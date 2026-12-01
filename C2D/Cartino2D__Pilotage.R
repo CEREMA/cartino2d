@@ -59,7 +59,7 @@ contours=contours[order(contours$STEP_PRE,contours$NOM),]
 
 # Choix des secteurs à traiter
 
-if (dim(contours)[1]<500)
+if (dim(contours)[1]<500 && !(length(ETAPE) >= 16 && ETAPE[16] == 1 && sum(ETAPE[-16]) == 0))
 {
   # par choix en boite de dialogue
   nchoixS = select.list(contours$NOM,preselect = contours$NOM[which(contours$STEP_PRE==0)],
@@ -911,6 +911,11 @@ if (ETAPE[12] == 1){
   # contours <- contours[nsecteur,]
   nsecteur <- 1:length(contours$NOM)
   Etape12_FusionASC(dsnlayer,contour,contours,SecteurGRASS_,BatGRASS,EPSG,OSGeo4W_path,NProcGrass,chem_routine,Doss_Qml)
+}
+
+# ETAPE 16******ETAPE 16******ETAPE 16 : VERIFICATION STABILITE --------------
+if (length(ETAPE) >= 16 && ETAPE[16] == 1) {
+  Etape16_VerifStabilite(dsnlayer = dsnlayer, nomlayerC = nomlayerC, EPSG = EPSG)
 }
 
 if (ETAPE[1]==1)
