@@ -27,6 +27,9 @@ detect_res_files <- function(dir_from){
     if (length(idx) == 0) return(NULL)
     val <- sub("^\\s*(RESULTS FILE|FICHIER DES RESULTATS)\\s*[:=]\\s*", "", lns[idx[1]], ignore.case = TRUE)
     val <- trimws(gsub("['\"]", "", val))
+    if (!nzchar(val) && idx[1] < length(lns)) {
+      val <- trimws(gsub("['\"]", "", lns[idx[1] + 1L]))
+    }
     if (!nzchar(val)) return(NULL)
     basename(val)
   }

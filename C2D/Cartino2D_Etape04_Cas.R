@@ -1350,12 +1350,21 @@ Etape4_CC <- function(dsnlayerC, contour) {
   if (length(base_cas) == 0) return(character(0))
 
   created_cas <- character(0)
+  format_cas_kv <- function(key, val) {
+    single <- paste0(key, " = '", val, "'")
+    if (nchar(single) <= 72L) return(single)
+    paste0(key, " =\n'", val, "'")
+  }
+
   extract_val <- function(lines, keys) {
     for (key in keys) {
       idx <- grep(paste0("^\\s*", key, "\\s*[:=]"), lines, ignore.case = TRUE)
       if (length(idx) > 0) {
         val <- sub(paste0("^\\s*", key, "\\s*[:=]\\s*"), "", lines[idx[1]], ignore.case = TRUE)
         val <- trimws(gsub("['\"]", "", val))
+        if (!nzchar(val) && idx[1] < length(lines)) {
+          val <- trimws(gsub("['\"]", "", lines[idx[1] + 1L]))
+        }
         if (nzchar(val)) return(list(idx = idx[1], key = key, val = val))
       }
     }
@@ -1384,7 +1393,7 @@ Etape4_CC <- function(dsnlayerC, contour) {
           rain_base <- tools::file_path_sans_ext(basename(rain_src))
           rain_dst_fn <- paste0(rain_base, suf, ".", rain_ext)
           c2d_scale_rain_file(rain_src, file.path(dsnlayerC, rain_dst_fn), coef)
-          cas_lines[f_rain$idx] <- paste0("FORMATTED DATA FILE 1 = '", rain_dst_fn, "'")
+          cas_lines[f_rain$idx] <- format_cas_kv("FORMATTED DATA FILE 1", rain_dst_fn)
         } else {
           cat("[Étape 4CC] ATTENTION : fichier pluie introuvable :", f_rain$val, "\n")
         }
@@ -1399,7 +1408,7 @@ Etape4_CC <- function(dsnlayerC, contour) {
           liq_base <- tools::file_path_sans_ext(basename(liq_src))
           liq_dst_fn <- paste0(liq_base, suf, ".", liq_ext)
           c2d_scale_liq_file(liq_src, file.path(dsnlayerC, liq_dst_fn), coef)
-          cas_lines[fliq$idx] <- paste0(fliq$key, " = '", liq_dst_fn, "'")
+          cas_lines[fliq$idx] <- format_cas_kv(fliq$key, liq_dst_fn)
         }
       }
 
@@ -1409,13 +1418,13 @@ Etape4_CC <- function(dsnlayerC, contour) {
         res_ext <- tools::file_ext(fres$val)
         res_base <- tools::file_path_sans_ext(basename(fres$val))
         res_dst_fn <- paste0(res_base, suf, ".", res_ext)
-        cas_lines[fres$idx] <- paste0(fres$key, " = '", res_dst_fn, "'")
+        cas_lines[fres$idx] <- format_cas_kv(fres$key, res_dst_fn)
       }
 
       # 4. Titre (TITLE)
       ftit <- extract_val(cas_lines, c("TITLE", "TITRE"))
       if (!is.null(ftit)) {
-        cas_lines[ftit$idx] <- paste0(ftit$key, " = '", ftit$val, suf, "'")
+        cas_lines[ftit$idx] <- format_cas_kv(ftit$key, paste0(ftit$val, suf))
       }
 
       # 5. Sections de contrôle (SECTIONS OUTPUT FILE)
@@ -1427,7 +1436,7 @@ Etape4_CC <- function(dsnlayerC, contour) {
         } else {
           paste0(tools::file_path_sans_ext(sec_fn), suf, ".", tools::file_ext(sec_fn))
         }
-        cas_lines[fsec$idx] <- paste0(fsec$key, " = '", sec_dst_fn, "'")
+        cas_lines[fsec$idx] <- format_cas_kv(fsec$key, sec_dst_fn)
       }
 
       writeLines(cas_lines, cas_dst)
