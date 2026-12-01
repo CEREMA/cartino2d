@@ -106,7 +106,8 @@ ChoixETAPE = cbind(
   "08 Postraitement SIG ASC=>GPKG zone valide", 
   "09 Fusion générale des résultats SIG de chaque secteurs par scénarios",
   "10 EN CONSTRUCTION Evaluation (CSI, Stat, VIDEOS)",
-  "11 Suivi Avancement"
+  "11 Suivi Avancement",
+  "12 Vérification stabilité des calculs (.sortie -> gpkg + reprise)"
 )
 
 cat("\n")
@@ -207,7 +208,7 @@ if (length(nchoix)>0){
       
       ETAPE=ETAPE[-c(1,2)]
       
-      ETAPE=as.matrix(c(ETAPE[1:6],0,ETAPE[6],ETAPE[7:8],0,ETAPE[9],ETAPE[10],ETAPE[11]))
+      ETAPE=as.matrix(c(ETAPE[1:6],0,ETAPE[6],ETAPE[7:8],0,ETAPE[9],ETAPE[10],ETAPE[11],0,ETAPE[12]))
       
       fun_check_exist(file.path(dsnlayer,nomlayerC))
       if (ETAPE[5]==1){
