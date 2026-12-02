@@ -128,6 +128,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
   # Si historique, on ne regarde que la durée, on récupère la période avec le plus fort cumul et on rajoute 1/2 période ensuite
   
   if (dim(liste)[1]>0){
+    seen_no_amc <- character(0)
     for (ih in dim(liste)[1]:1){
       Lignes=readLines(con=file.path(dsnlayerC,nom_Cas))
       if (exists("is_telemac_v91") && is_telemac_v91()) {
@@ -440,6 +441,16 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       hyeto_name_base <- hyeto_name
 
       for (fp_item in fprod_list) {
+        uses_amc <- identical(fp_item$model, 1L) && !isTRUE(fp_item$use_swi)
+        if (!uses_amc) {
+          evt_key <- paste0(sub("_AMC[1-3]", "", tools::file_path_sans_ext(hyeto_nom_base), ignore.case = TRUE),
+                            "_", fp_item$tag)
+          if (evt_key %in% seen_no_amc) {
+            cat("[FPROD] Doublon AMC ignoré pour", fp_item$tag, "sur", hyeto_nom_base, "\n")
+            next
+          }
+          seen_no_amc <- c(seen_no_amc, evt_key)
+        }
         hyeto_nom <- paste0(tools::file_path_sans_ext(hyeto_nom_base), "_", fp_item$tag, ".txt")
         hyeto_name <- file.path(dsnlayerC, hyeto_nom)
         file.copy(hyeto_name_base, hyeto_name, overwrite = TRUE)
