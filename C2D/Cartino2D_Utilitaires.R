@@ -1326,6 +1326,16 @@ c2d_resolve_fprod <- function(Type = NULL)
   raw_codes <- ifelse(raw_codes %in% names(alias_map), alias_map[raw_codes], raw_codes)
 
   is_evt <- is.null(Type) || (Type %in% c("EVT", "EVTS"))
+  swi_stat_vals <- NULL
+  if (!is_evt && exists("SWI_STAT", inherits = TRUE)) {
+    sv <- get("SWI_STAT", inherits = TRUE)
+    if (!is.null(sv) && length(sv) > 0) {
+      sv <- suppressWarnings(as.numeric(sv))
+      sv <- unique(sv[is.finite(sv)])
+      if (length(sv) > 0) swi_stat_vals <- sv
+    }
+  }
+
   resolved <- list()
   seen <- character(0)
 
@@ -1336,11 +1346,28 @@ c2d_resolve_fprod <- function(Type = NULL)
       next
     }
     item <- FPROD_REGISTRY[[cd]]
+    item$swi_const <- NULL
+
     if (isTRUE(item$use_swi) && !is_evt) {
-      fallback_cd <- if (item$raindef_scs == 6L) "SCS_C" else "SCS"
-      warning(paste0("[FPROD] '", cd, "' (SWI) non autorisé sur pluie statistique (", Type,
-                     "). Bascule automatique sur '", fallback_cd, "'."))
-      item <- FPROD_REGISTRY[[fallback_cd]]
+      if (!is.null(swi_stat_vals)) {
+        for (sv in swi_stat_vals) {
+          it_s <- item
+          it_s$swi_const <- sv
+          it_s$tag <- paste0(item$tag, sprintf("%03d", round(sv * 100)))
+          key_s <- paste0(it_s$code, "_", it_s$tag)
+          if (!(key_s %in% seen)) {
+            seen <- c(seen, key_s)
+            resolved[[length(resolved) + 1L]] <- it_s
+          }
+        }
+        next
+      } else {
+        fallback_cd <- if (item$raindef_scs == 6L) "SCS_C" else "SCS"
+        warning(paste0("[FPROD] '", cd, "' (SWI) non autorisé sur pluie statistique (", Type,
+                       ") sans SWI_STAT. Bascule automatique sur '", fallback_cd, "'."))
+        item <- FPROD_REGISTRY[[fallback_cd]]
+        item$swi_const <- NULL
+      }
     }
     if (!(item$code %in% seen)) {
       seen <- c(seen, item$code)

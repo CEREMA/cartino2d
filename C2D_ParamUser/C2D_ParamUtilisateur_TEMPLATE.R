@@ -75,6 +75,11 @@ FPROD           <- c("SCS")
 DS_VIDANGE      <- 0.15   # Coefficient de vidange continue du réservoir sol SCS_C (jour^-1, défaut 0.15)
 ALPHA_SWI       <- 1.0    # Facteur d'échelle appliqué au SWI SIM2 pour l'initialisation (défaut 1.0)
 
+# SWI homogène imposé sur les pluies statistiques (SHYS, HIST, SCE — hors EVT/EVTS) :
+# NULL = désactivé ; vecteur numérique (ex. c(0.1, 0.5, 0.7, 0.9)) = génère 1 scénario par valeur de SWI
+# pour chaque variante *_SWI présente dans FPROD (tags _SCSSWI010, _SCSCSWI050, _SCSCSWI090, ...)
+SWI_STAT        <- NULL
+
 
 ####################################################################################################################
 #### 3. OUVRAGES HYDRAULIQUES, BUSES & LOIS D'OBSTRUCTION (Étape 04 & Abaques) #####################################

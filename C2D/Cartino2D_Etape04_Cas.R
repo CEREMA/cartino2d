@@ -444,7 +444,17 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         hyeto_name <- file.path(dsnlayerC, hyeto_nom)
         file.copy(hyeto_name_base, hyeto_name, overwrite = TRUE)
 
-        if (isTRUE(fp_item$use_swi) && !is.null(swi_df_event)) {
+        if (isTRUE(fp_item$use_swi) && !is.null(fp_item$swi_const)) {
+          # SWI homogene impose (pluie statistique avec SWI_STAT) : 1 point au centroide -> valeur uniforme partout
+          ctr_xy <- suppressWarnings(sf::st_coordinates(sf::st_centroid(sf::st_geometry(contour))))[1, ]
+          swi_df_const <- data.frame(
+            X_L93 = round(as.numeric(ctr_xy[1]), 2),
+            Y_L93 = round(as.numeric(ctr_xy[2]), 2),
+            SWI_Q = as.numeric(fp_item$swi_const)
+          )
+          prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_const, raindef_scs = fp_item$raindef_scs,
+                                       ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
+        } else if (isTRUE(fp_item$use_swi) && !is.null(swi_df_event)) {
           prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_event, raindef_scs = fp_item$raindef_scs,
                                        ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
         } else if (fp_item$raindef_scs %in% c(5L, 6L)) {

@@ -99,7 +99,7 @@ if(nb_proc_pre>1 & (ETAPE[1]==1|ETAPE[2]==1|ETAPE[3]==1|ETAPE[4]==1)){
   cl <- parallel::makeCluster(nb_proc_pre_,outfile = file.path(dsnlayer, "log_workers.txt")) 
   
   doParallel::registerDoParallel(cl)
-  export_vars <- intersect(c("telemac_folder", "FPROD", "SWI", "RAINDEF", "DS_VIDANGE", "ALPHA_SWI", "CreusementBuses"), ls(envir = .GlobalEnv))
+  export_vars <- intersect(c("telemac_folder", "FPROD", "SWI", "SWI_STAT", "RAINDEF", "DS_VIDANGE", "ALPHA_SWI", "CreusementBuses"), ls(envir = .GlobalEnv))
   if (length(export_vars) > 0) parallel::clusterExport(cl, varlist = export_vars, envir = .GlobalEnv)
   foreach::foreach(ic = 1:length(nsecteur), 
                    .combine = 'c',
@@ -778,7 +778,7 @@ if(length(which(ETPCALCUL==1))==0){
       cl <- parallel::makeCluster(nb_proc_post_) 
       
       doParallel::registerDoParallel(cl)
-      export_vars <- intersect(c("telemac_folder", "FPROD", "SWI", "RAINDEF", "DS_VIDANGE", "ALPHA_SWI", "CreusementBuses"), ls(envir = .GlobalEnv))
+      export_vars <- intersect(c("telemac_folder", "FPROD", "SWI", "SWI_STAT", "RAINDEF", "DS_VIDANGE", "ALPHA_SWI", "CreusementBuses"), ls(envir = .GlobalEnv))
       if (length(export_vars) > 0) parallel::clusterExport(cl, varlist = export_vars, envir = .GlobalEnv)
       foreach::foreach(ic = 1:length(nsecteur), 
                        .combine = 'c',
@@ -824,7 +824,7 @@ if(length(which(ETPCALCUL==1))==0){
       cl <- parallel::makeCluster(nb_proc_post_) 
       
       doParallel::registerDoParallel(cl)
-      export_vars <- intersect(c("telemac_folder", "FPROD", "SWI", "RAINDEF", "DS_VIDANGE", "ALPHA_SWI", "CreusementBuses"), ls(envir = .GlobalEnv))
+      export_vars <- intersect(c("telemac_folder", "FPROD", "SWI", "SWI_STAT", "RAINDEF", "DS_VIDANGE", "ALPHA_SWI", "CreusementBuses"), ls(envir = .GlobalEnv))
       if (length(export_vars) > 0) parallel::clusterExport(cl, varlist = export_vars, envir = .GlobalEnv)
       debit_sc <- foreach::foreach(icp = 1:length(nsecteur), 
                                    .combine = 'list',
