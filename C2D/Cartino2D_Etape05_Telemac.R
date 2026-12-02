@@ -2029,6 +2029,6 @@ T2D_run <- function(batfile,execpath)
   cat("calcul de ",batfile," - Ca peut etre long...\n")
   Sys.setenv(CARTINO2D_BATCH = "1")
   on.exit(Sys.unsetenv("CARTINO2D_BATCH"), add = TRUE)
-  system(paste(batfile, " > NULL 2>&1"), intern = TRUE)
+  shell(paste0('start "TELEMAC - ', batfile, '" /WAIT cmd /c "call ', shQuote(batfile, type = "cmd"), '"'), wait = TRUE)
   
 }
