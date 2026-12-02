@@ -1282,7 +1282,9 @@ FPROD_REGISTRY <- list(
   SCS_C     = list(code = "SCS_C",     tag = "SCSC",    model = 1L, raindef_scs = 5L, use_swi = FALSE),
   SCS_C_SWI = list(code = "SCS_C_SWI", tag = "SCSCSWI", model = 1L, raindef_scs = 6L, use_swi = TRUE),
   GA        = list(code = "GA",        tag = "GA",      model = 3L, raindef_scs = 7L, use_swi = FALSE),
-  GA_SWI    = list(code = "GA_SWI",    tag = "GASWI",   model = 3L, raindef_scs = 7L, use_swi = TRUE)
+  GA_SWI    = list(code = "GA_SWI",    tag = "GASWI",   model = 3L, raindef_scs = 7L, use_swi = TRUE),
+  GA_POND   = list(code = "GA_POND",   tag = "GAPOND",  model = 3L, raindef_scs = 8L, use_swi = FALSE),
+  GA_POND_SWI = list(code = "GA_POND_SWI", tag = "GAPONDSWI", model = 3L, raindef_scs = 8L, use_swi = TRUE)
 )
 
 #' Resout la liste des fonctions de production a lancer pour un evenement
@@ -1325,6 +1327,8 @@ c2d_resolve_fprod <- function(Type = NULL)
     "MARCH" = "SCS_C",
     "MARCH_SWI" = "SCS_C_SWI",
     "GASWI" = "GA_SWI",
+    "GAPOND" = "GA_POND",
+    "GAPONDSWI" = "GA_POND_SWI",
     "GREEN_AMPT" = "GA",
     "GREEN_AMPT_SWI" = "GA_SWI"
   )
@@ -1367,7 +1371,7 @@ c2d_resolve_fprod <- function(Type = NULL)
         }
         next
       } else {
-        fallback_cd <- if (identical(item$model, 3L)) "GA" else if (item$raindef_scs == 6L) "SCS_C" else "SCS"
+        fallback_cd <- if (identical(item$raindef_scs, 8L)) "GA_POND" else if (identical(item$model, 3L)) "GA" else if (item$raindef_scs == 6L) "SCS_C" else "SCS"
         warning(paste0("[FPROD] '", cd, "' (SWI) non autorisé sur pluie statistique (", Type,
                        ") sans SWI_STAT. Bascule automatique sur '", fallback_cd, "'."))
         item <- FPROD_REGISTRY[[fallback_cd]]

@@ -29,13 +29,15 @@
 !
 !+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 !
-      INTEGER :: I,UL_RAIN,K,BEST_K,IOS_H,NP_SWI,RAINDEF_HDR
+      INTEGER :: I,UL_RAIN,K,BEST_K,IOS_H,NP_SWI
       INTEGER, SAVE :: RAINDEF = 0
       INTEGER, SAVE :: HAS_SWI = 0
+      INTEGER, SAVE :: RAINDEF_HDR = 7
       DOUBLE PRECISION, SAVE :: DS_VID_HDR = 0.15D0
       DOUBLE PRECISION, SAVE :: ALPHA_SWI_HDR = 1.D0
       DOUBLE PRECISION, PARAMETER :: EPS = 1.D-6
       DOUBLE PRECISION :: RAIN_MPS_GEO,CC,RFM_RATE,THETAI_LOC
+      DOUBLE PRECISION :: AVAIL,DINF
       DOUBLE PRECISION :: DIST_SQ,MIN_DIST_SQ,XI,YI,X_REEL,Y_REEL
       CHARACTER(LEN=256) :: LINE1,LINE2
 !
@@ -215,6 +217,7 @@
       ENDDO
 !
 !     GREEN-AMPT INFILTRATION CAPACITY (KS IN MM/H -> M/S)
+!     RAINDEF_HDR = 8 : PONDING MODE COUPLED TO SURFACE DEPTH HN
       DO I = 1, NPOIN
         IF(HAS_SWI.EQ.1) THEN
           THETAI_LOC = MIN(MAX(SWI_NODE(I)*ALPHA_SWI_HDR,0.D0),0.99D0)
@@ -222,10 +225,14 @@
         ELSE
           THETAI_LOC = THETAI
         ENDIF
-        IF(ACCINF%R(I).EQ.0.D0) THEN
+        IF(ACCINF%R(I).LE.0.D0) THEN
           FCAPA(I) = 1000000.D0
         ELSE
-          CC = ACCR%R(I) - ACCINF%R(I)
+          IF(RAINDEF_HDR.EQ.8) THEN
+            CC = MAX(HN%R(I), 0.D0)
+          ELSE
+            CC = ACCR%R(I) - ACCINF%R(I)
+          ENDIF
           FCAPA(I) = 1.D0 + (HF + CC) * MAX(THETAS - THETAI_LOC, 0.D0)
      &               / ACCINF%R(I)
           FCAPA(I) = FCAPA(I) * KS%R(I) / 3600.D0 / 1000.D0
@@ -234,19 +241,29 @@
 !
 !     ACCUMULATED RAINFALL, INFILTRATION AND RUNOFF
       CALL OV('X=X+Y   ', X=ACCR%R, Y=RFM, DIM1=NPOIN)
-      DO I = 1, NPOIN
-        IF(FCAPA(I)*DT.GE.RFM(I)) THEN
-          ACCINF%R(I) = ACCINF%R(I) + RFM(I)
-        ELSE
-          ACCINF%R(I) = ACCINF%R(I) + FCAPA(I)*DT
-        ENDIF
-      ENDDO
-      CALL OV('X=Y-Z   ', X=ACCROFF, Y=ACCR%R, Z=ACCINF%R, DIM1=NPOIN)
-!
-      DO I = 1, NPOIN
-        RAIN_MPS_GEO = (ACCROFF(I) - ACCROF_OLD%R(I)) / DT
-        PLUIE%R(I) = MAX(RAIN_MPS_GEO, -MAX(HN%R(I),0.D0)/DT)
-      ENDDO
+      IF(RAINDEF_HDR.EQ.8) THEN
+        DO I = 1, NPOIN
+          AVAIL = RFM(I) + MAX(HN%R(I), 0.D0)
+          DINF = MIN(FCAPA(I)*DT, AVAIL)
+          ACCINF%R(I) = ACCINF%R(I) + DINF
+          PLUIE%R(I) = MAX((RFM(I) - DINF) / DT,
+     &                     -MAX(HN%R(I), 0.D0) / DT)
+        ENDDO
+        CALL OV('X=Y-Z   ', X=ACCROFF, Y=ACCR%R, Z=ACCINF%R, DIM1=NPOIN)
+      ELSE
+        DO I = 1, NPOIN
+          IF(FCAPA(I)*DT.GE.RFM(I)) THEN
+            ACCINF%R(I) = ACCINF%R(I) + RFM(I)
+          ELSE
+            ACCINF%R(I) = ACCINF%R(I) + FCAPA(I)*DT
+          ENDIF
+        ENDDO
+        CALL OV('X=Y-Z   ', X=ACCROFF, Y=ACCR%R, Z=ACCINF%R, DIM1=NPOIN)
+        DO I = 1, NPOIN
+          RAIN_MPS_GEO = (ACCROFF(I) - ACCROF_OLD%R(I)) / DT
+          PLUIE%R(I) = MAX(RAIN_MPS_GEO, -MAX(HN%R(I),0.D0)/DT)
+        ENDDO
+      ENDIF
 !
       IF(ENTET) THEN
         WRITE(LU,*) ' '

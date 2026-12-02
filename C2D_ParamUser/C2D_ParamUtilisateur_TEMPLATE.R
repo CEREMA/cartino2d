@@ -68,8 +68,10 @@ CN_100          <- FALSE
 #   "SCS_SWI"   = SCS-CN standard initialisé par SWI SIM2 (EVT/EVTS uniquement) -> tag _SCSSWI
 #   "SCS_C"     = SCS continu avec vidange (Marchandise 2007, initialisé AMC)   -> tag _SCSC
 #   "SCS_C_SWI" = SCS continu avec vidange initialisé par SWI SIM2 (EVT/EVTS)   -> tag _SCSCSWI
-#   "GA"        = Green-Ampt (RAINFALL-RUNOFF MODEL = 3, KS en mm/h dans .slf)  -> tag _GA
-#   "GA_SWI"    = Green-Ampt avec THETAI initialisé spatialement par SWI SIM2   -> tag _GASWI
+#   "GA"          = Green-Ampt (RAINFALL-RUNOFF MODEL = 3, KS en mm/h dans .slf)  -> tag _GA
+#   "GA_SWI"      = Green-Ampt avec THETAI initialisé spatialement par SWI SIM2   -> tag _GASWI
+#   "GA_POND"     = Green-Ampt avec ponding couplé à H (ré-infiltration run-on)   -> tag _GAPOND
+#   "GA_POND_SWI" = Green-Ampt avec ponding couplé à H + SWI SIM2                 -> tag _GAPONDSWI
 FPROD           <- c("SCS")
 # Exemple multi-fonctions : FPROD <- c("SCS", "SCS_SWI", "SCS_C", "SCS_C_SWI", "GA", "GA_SWI")
 
