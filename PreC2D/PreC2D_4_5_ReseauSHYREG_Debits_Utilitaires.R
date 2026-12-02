@@ -184,87 +184,117 @@ ReseauVecteurOrdo=function(ExzSegm,ras_Q)
   RetourUser=st_read(file.path(dsnlayerTravail,"Pts_SHYREG.gpkg"))
   SdCell=RetourUser$Z
   
-  IndPtAval=which(SdCell==max(SdCell)) # Points en aval où le débit de pointe est donc maximal
-  nL_PtAval = unique(PtsSegm[IndPtAval,3])
-  
-  inverse=TRUE
-  
-  if (length(nL_PtAval)>1){
-    cat("Attention : le nombre de lignes avec valeurs maximales est supérieur à 1, modif mais pas sur que ça marche tout le temps")
-    ici=which(sapply(1:length(IndPtAval), function(x) {length(which(PtsSegm[IndPtAval,1]==PtsSegm[IndPtAval[x],1] & PtsSegm[IndPtAval,2]==PtsSegm[IndPtAval[x],2]))})>1)
-    SdCell[IndPtAval[ici]]=SdCell[IndPtAval[ici]]-0.1
-    IndPtAval=which(SdCell==max(SdCell)) # Points en aval où le débit de pointe est donc maximal
-    
-    nL_PtAval = unique(PtsSegm[IndPtAval,3])
-    if (length(nL_PtAval)>1){
-      cat("Erreur : le nombre de lignes avec valeurs maximales est encore supérieur à 1")
-      # BADABOOM
+  SdCell_num <- suppressWarnings(as.numeric(SdCell))
+  SdCell_num[!is.finite(SdCell_num)] <- -Inf
+
+  tol <- 1e-3
+  tol2 <- tol * tol
+  lignes_u <- unique(PtsSegm[, 3])
+
+  # 1) Identifier l'exutoire de facon unique : extremite libre (degre 1) de debit SdCell maximal
+  end_rows <- integer(0)
+  for (lg in lignes_u) {
+    idx_l <- which(PtsSegm[, 3] == lg)
+    if (length(idx_l) >= 2) {
+      end_rows <- c(end_rows, idx_l[1], idx_l[length(idx_l)])
+    } else if (length(idx_l) == 1) {
+      end_rows <- c(end_rows, idx_l[1])
     }
   }
-  # else {
-  if(length(unique(SdCell[which(PtsSegm[,3]==nL_PtAval)]))==1){
-    PtsSegm=PtsSegm[-which(PtsSegm[,3]==nL_PtAval),]
-    SdCell=SdCell[-which(PtsSegm[,3]==nL_PtAval)]
-    IndPtAval=which(SdCell==max(SdCell))
-    nL_PtAval = unique(PtsSegm[IndPtAval,3])
-    IndPtAval=PtsSegm[which(PtsSegm[,3]==nL_PtAval),][1,4][[1]]
-  } else {
-    ln = dim(PtsSegm[which(PtsSegm[,3]==nL_PtAval),])[1]
-    IndPtAval=PtsSegm[which(PtsSegm[,3]==nL_PtAval),][1,4][[1]]
-    IndPtAval_f=PtsSegm[which(PtsSegm[,3]==nL_PtAval),][ln,4][[1]]
-    if (SdCell[IndPtAval] < SdCell[IndPtAval_f]){
-      # Si le point aval a un débit plus faible que le point amont c'est que ce n'est pas normal, il ne faut pas réaliser l'inversion par la suite
-      inverse=FALSE
-    }
-    # }
+
+  is_free_end <- vapply(end_rows, function(r) {
+    dx <- PtsSegm[, 1] - PtsSegm[r, 1]
+    dy <- PtsSegm[, 2] - PtsSegm[r, 2]
+    !any((dx * dx + dy * dy) <= tol2 & PtsSegm[, 3] != PtsSegm[r, 3])
+  }, logical(1))
+
+  cand_aval <- if (any(is_free_end)) end_rows[is_free_end] else end_rows
+  vals_aval <- SdCell_num[cand_aval]
+  max_val <- max(vals_aval, na.rm = TRUE)
+  top_cands <- cand_aval[vals_aval >= max_val - 1e-9]
+  if (length(top_cands) > 1) {
+    # Departager par le debit moyen du troncon associe
+    mean_reach <- vapply(top_cands, function(r) {
+      mean(SdCell_num[PtsSegm[, 3] == PtsSegm[r, 3]], na.rm = TRUE)
+    }, numeric(1))
+    top_cands <- top_cands[which.max(mean_reach)]
   }
-  
-  inc=1
-  Reseaulist=list()
-  while (inc<=max(PtsSegm[,3]))
+  IndPtAval <- top_cands[1]
+
+  # 2) Remontee BFS securisee de l'aval vers l'amont
+  crs_out <- sf::st_crs(ExzSegm)
+  if (is.na(crs_out)) crs_out <- sf::st_crs(2154)
+
+  visites <- integer(0)
+  inc <- 1L
+  Reseaulist <- list()
+
+  while (inc <= length(IndPtAval))
   {
-    # Recherche du traonçons mont associé au point bas
-    IndTronAmont=which(PtsSegm[,3]==PtsSegm[IndPtAval[inc],3]) # Récupération des points composant la ligne avec le débit de pointe le plus élevé
-    
-    print(paste(inc,PtsSegm[IndPtAval[inc],3]))
-    if (IndTronAmont[1]==IndPtAval[inc] & inverse)
+    pt_aval_row <- IndPtAval[inc]
+    inc <- inc + 1L
+    if (is.na(pt_aval_row)) next
+
+    ligne_cur <- PtsSegm[pt_aval_row, 3]
+    if (ligne_cur %in% visites) next
+    visites <- c(visites, ligne_cur)
+
+    IndTronAmont <- which(PtsSegm[, 3] == ligne_cur)
+    if (length(IndTronAmont) < 2) next
+
+    # Orienter le troncon pour que IndTronAmont[1] soit le noeud AMONT et IndTronAmont[n] le noeud AVAL
+    if (IndTronAmont[1] == pt_aval_row)
     {
-      PtsSegm[IndTronAmont,]=PtsSegm[IndTronAmont[length(IndTronAmont):1],] #On inverse l'ordre des indices du tronçon amont 
-      # plot(PtsSegm[IndTronAmont,1],PtsSegm[IndTronAmont,2])
+      PtsSegm[IndTronAmont, ] <- PtsSegm[IndTronAmont[length(IndTronAmont):1], ]
     }
-    
-    # On cherche les indices du point amont de telle sorte que les coordonnées du premier point du tronçon amont soit égaux mais que le numéro de ligne soit différent. ON va donc chercher l'intersection avec d'autres lignes
-    IndPtAmont=which((PtsSegm[,1]-PtsSegm[IndTronAmont[1],1]==0) & 
-                       (PtsSegm[,2]-PtsSegm[IndTronAmont[1],2]==0) &
-                       PtsSegm[,3]!=PtsSegm[IndTronAmont[1],3])
-    
-    ### boucler car 0, 1 ou 2 et ajouter à ceux du dessus celui en dessous
-    PtsSegm[IndTronAmont,"LINKNO"]=PtsSegm[IndTronAmont[1],3] # On ajoute le numéro de ligne aux point du tronçon amont
-    if (length(IndPtAmont)>0) { # On regarde s'il y a des intersections
-      PtsSegm[IndTronAmont,"USLINKNO"]=PtsSegm[IndPtAmont[1],3] # Dans ce cas on ajoute le numéro de ligne de la première intersection à USLINKNO pour chaque point du TronconAmont
-      PtsSegm[which(PtsSegm[,3]==PtsSegm[IndPtAmont[1],3]),"DSLINKNO"]=PtsSegm[IndTronAmont[1],3] # Et on ajoute le numéro de ligne des points amont à DSLINKNO pour chaque point de la première intersection
-      IndPtAval=c(IndPtAval,IndPtAmont) # On ajoute les points des intersections aux points aval
-      if (length(IndPtAmont)>1) { # S'il y a plus d'une intersection on fait la même opération avec USLINKNO2
-        PtsSegm[IndTronAmont,"USLINKNO2"]=PtsSegm[IndPtAmont[2],3]  # On ajoute le numéro de ligne de la seconde intersection à USLINKNO2 pour chaque point du TronconAmont
-        PtsSegm[which(PtsSegm[,3]==PtsSegm[IndPtAmont[2],3]),"DSLINKNO"]=PtsSegm[IndTronAmont[2],3] # Et on ajoute le numéro de ligne des points amont à DSLINKNO pour chaque point de la seconde intersection
+
+    # Chercher les troncons amont non encore visites connectes au noeud amont (tolerance 1 mm)
+    dx <- PtsSegm[, 1] - PtsSegm[IndTronAmont[1], 1]
+    dy <- PtsSegm[, 2] - PtsSegm[IndTronAmont[1], 2]
+    IndPtAmont <- which((dx * dx + dy * dy) <= tol2 & !(PtsSegm[, 3] %in% visites))
+    if (length(IndPtAmont) > 1) {
+      IndPtAmont <- IndPtAmont[!duplicated(PtsSegm[IndPtAmont, 3])]
+    }
+
+    PtsSegm[IndTronAmont, "LINKNO"] <- ligne_cur
+    if (length(IndPtAmont) > 0) {
+      lg_u1 <- PtsSegm[IndPtAmont[1], 3]
+      PtsSegm[IndTronAmont, "USLINKNO"] <- lg_u1
+      PtsSegm[which(PtsSegm[, 3] == lg_u1), "DSLINKNO"] <- ligne_cur
+      if (length(IndPtAmont) > 1) {
+        lg_u2 <- PtsSegm[IndPtAmont[2], 3]
+        PtsSegm[IndTronAmont, "USLINKNO2"] <- lg_u2
+        PtsSegm[which(PtsSegm[, 3] == lg_u2), "DSLINKNO"] <- ligne_cur
       }
+      if (length(IndPtAmont) > 2) {
+        for (k_extra in 3:length(IndPtAmont)) {
+          lg_uk <- PtsSegm[IndPtAmont[k_extra], 3]
+          PtsSegm[which(PtsSegm[, 3] == lg_uk), "DSLINKNO"] <- ligne_cur
+        }
+      }
+      IndPtAval <- c(IndPtAval, IndPtAmont)
     }
-    # IndPtAval=IndPtAval[-1]
-    # print(IndPtAval)
-    
-    # Formation d'une ligne comportant les points du Troncon Amont et ses données attributaires
-    Reseaulist[[inc]]=st_sf(data.frame(LINKNO=PtsSegm[IndTronAmont[1],"LINKNO"],
-                                       DSLINKNO=PtsSegm[IndTronAmont[1],"DSLINKNO"],
-                                       USLINKNO=PtsSegm[IndTronAmont[1],"USLINKNO"],
-                                       USLINKNO2=PtsSegm[IndTronAmont[1],"USLINKNO2"],
-                                       "geometry" =st_sfc(st_linestring(PtsSegm[IndTronAmont[length(IndTronAmont):1],1:2],dim(XY)))),
-                            crs=2154)
-    
-    inc=inc+1
-    
-    inverse=TRUE
+
+    Reseaulist[[length(Reseaulist) + 1L]] <- st_sf(
+      data.frame(
+        LINKNO    = PtsSegm[IndTronAmont[1], "LINKNO"],
+        DSLINKNO  = PtsSegm[IndTronAmont[1], "DSLINKNO"],
+        USLINKNO  = PtsSegm[IndTronAmont[1], "USLINKNO"],
+        USLINKNO2 = PtsSegm[IndTronAmont[1], "USLINKNO2"],
+        geometry  = st_sfc(st_linestring(PtsSegm[IndTronAmont[length(IndTronAmont):1], 1:2]))
+      ),
+      crs = crs_out
+    )
   }
-  Gagne = do.call(rbind, Reseaulist) 
+
+  if (length(visites) < length(lignes_u)) {
+    warning(sprintf(
+      "[ReseauVecteurOrdo] %d troncon(s) sur %d non connecte(s) a l'exutoire principal (ignores).",
+      length(lignes_u) - length(visites), length(lignes_u)
+    ))
+  }
+
+  Gagne = do.call(rbind, Reseaulist)
   return(Gagne)
 }
 
