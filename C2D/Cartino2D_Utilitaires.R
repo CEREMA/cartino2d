@@ -1255,15 +1255,22 @@ fetch_sim2_swi_points <- function(contour, dt_local)
   )
 }
 
-prepend_swi_header_rain_file <- function(rain_file, swi_df)
+prepend_swi_header_rain_file <- function(rain_file, swi_df = NULL, raindef_scs = 4L,
+                                         ds_vidange = 0.15, alpha_swi = 1.0)
 {
   if (!file.exists(rain_file)) stop(paste("[SWI] Fichier de pluie introuvable :", rain_file))
   old_lines <- readLines(rain_file, warn = FALSE)
-  swi_lines <- c(
-    "#SWI",
-    paste(1L, nrow(swi_df)),
-    sprintf("%.2f %.2f %.6f", swi_df$X_L93, swi_df$Y_L93, swi_df$SWI_Q)
-  )
+  has_swi_flag <- if (!is.null(swi_df) && is.data.frame(swi_df) && nrow(swi_df) > 0) 1L else 0L
+  np_swi <- if (has_swi_flag == 1L) nrow(swi_df) else 0L
+  header_line2 <- sprintf("%d %d %d %.6f %.6f",
+                          has_swi_flag, np_swi, as.integer(raindef_scs),
+                          as.numeric(ds_vidange), as.numeric(alpha_swi))
+  swi_lines <- c("#SWI", header_line2)
+  if (has_swi_flag == 1L) {
+    swi_lines <- c(swi_lines, sprintf("%.2f %.2f %.6f", swi_df$X_L93, swi_df$Y_L93, swi_df$SWI_Q))
+  }
   writeLines(c(swi_lines, old_lines), rain_file)
-  cat("[SWI] En-tête SWI (", nrow(swi_df), "points) injecté dans", basename(rain_file), "\n")
+  cat("[SWI/SCS] En-tête injecté dans", basename(rain_file),
+      "(RAINDEF=", as.integer(raindef_scs), "| HAS_SWI=", has_swi_flag,
+      "| NP_SWI=", np_swi, "| DS_VIDANGE=", ds_vidange, "| ALPHA_SWI=", alpha_swi, ")\n")
 }

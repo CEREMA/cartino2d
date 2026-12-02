@@ -1,7 +1,8 @@
 !                   *******************
                     SUBROUTINE RAIN_INTERPOL
 !                   *******************
-     &(NPOIN,MM_AT2_S2,AT11,AT22,FILES,HAS_SWI,SWI_NODE)
+     &(NPOIN,MM_AT2_S2,AT11,AT22,FILES,HAS_SWI,SWI_NODE,
+     & RAINDEF_SCS,DS_VIDANGE,ALPHA_SWI)
 !
 !***********************************************************************
 ! TELEMAC2D   V8P3                                   09/11/2022
@@ -37,8 +38,9 @@
 	  DOUBLE PRECISION, INTENT(INOUT) :: AT11,AT22 ! RAINFALL TIMES TO READ
 	  DOUBLE PRECISION, INTENT(INOUT) :: MM_AT2_S2(NPOIN) ! RAINFALL FOR EVERY NODE TO EXPORT 
 	  TYPE(BIEF_FILE), INTENT(IN) :: FILES(*) ! IMPORTED TO READ RAIN FILE 
-      INTEGER, INTENT(INOUT) :: HAS_SWI
+      INTEGER, INTENT(INOUT) :: HAS_SWI, RAINDEF_SCS
       DOUBLE PRECISION, INTENT(INOUT) :: SWI_NODE(NPOIN)
+      DOUBLE PRECISION, INTENT(INOUT) :: DS_VIDANGE, ALPHA_SWI
 !
 !+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 
@@ -46,8 +48,9 @@
 !     VARIABLES THAT ARE INTERNAL TO THE SOUBROUTINE
 	! INTEGERS USED IN LOOPS
       INTEGER NUMPIXELS, NUMTIME,IDIST_MIN(1),UC, NLINE 
-	  INTEGER BB, KK, JJ,I, J, NLINE_SWI, NP_SWI, IBEST_SWI
+	  INTEGER BB, KK, JJ,I, J, NLINE_SWI, NP_SWI, IBEST_SWI, IOS_SWI
       CHARACTER(LEN=80) :: LINE1
+      CHARACTER(LEN=256) :: LINE2_SWI
       DOUBLE PRECISION X_REEL, Y_REEL, DMIN_SWI, DIST_SWI
       DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE :: X_SWI, Y_SWI, V_SWI
 
@@ -79,7 +82,19 @@
 !	    READING FIRST LINE (EITHER #SWI HEADER OR #Pluie spatialisee)
         READ(UC,'(A)') LINE1
         IF(INDEX(LINE1,'#SWI').GT.0) THEN
-          READ(UC,*) HAS_SWI, NP_SWI
+          READ(UC,'(A)') LINE2_SWI
+          RAINDEF_SCS = 4
+          DS_VIDANGE = 0.15D0
+          ALPHA_SWI = 1.D0
+          READ(LINE2_SWI,*,IOSTAT=IOS_SWI) HAS_SWI, NP_SWI,
+     &                                    RAINDEF_SCS, DS_VIDANGE,
+     &                                    ALPHA_SWI
+          IF(IOS_SWI.NE.0) THEN
+            RAINDEF_SCS = 4
+            DS_VIDANGE = 0.15D0
+            ALPHA_SWI = 1.D0
+            READ(LINE2_SWI,*) HAS_SWI, NP_SWI
+          ENDIF
           NLINE_SWI = 2
           IF(HAS_SWI.EQ.1 .AND. NP_SWI.GT.0) THEN
             ALLOCATE(X_SWI(NP_SWI), Y_SWI(NP_SWI), V_SWI(NP_SWI))

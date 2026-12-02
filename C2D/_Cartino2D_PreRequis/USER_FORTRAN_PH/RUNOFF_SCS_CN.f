@@ -88,9 +88,12 @@
 !
       INTEGER I,AA,UL     ! N.HOCINI : AA LOOP ON 1:NPOIN
       INTEGER HAS_SWI, NLINE_SWI, NP_SWI, BB, IBEST_SWI
+      INTEGER RAINDEF_SCS, IOS_SWI
       CHARACTER(LEN=80) :: LINE1
-      DOUBLE PRECISION ALPHA_SWI, CN1, S_MAX, SWI_EFF, S_LOC
+      CHARACTER(LEN=256) :: LINE2_SWI
+      DOUBLE PRECISION ALPHA_SWI, DS_VIDANGE, CN1, S_MAX, SWI_EFF, S_LOC
       DOUBLE PRECISION X_REEL, Y_REEL, DMIN_SWI, DIST_SWI
+      DOUBLE PRECISION DP_MM(NPOIN)
       DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE :: X_SWI, Y_SWI, V_SWI
       DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE, SAVE :: SWI_NODE
 !     TO CHANGE TO KEYWORD, IF NECESSARY
@@ -114,7 +117,7 @@
 !
 !
 !      
-      SAVE AT1,AT2,HAS_SWI,NLINE_SWI ! N.HOCINI : SAVING AT1, AT2 AND SWI
+      SAVE AT1,AT2,HAS_SWI,NLINE_SWI,RAINDEF_SCS,DS_VIDANGE,ALPHA_SWI
 	  
 !+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 !
@@ -124,6 +127,9 @@
         IF(.NOT.ALLOCATED(SWI_NODE)) ALLOCATE(SWI_NODE(NPOIN))
         HAS_SWI = 0
         NLINE_SWI = 0
+        RAINDEF_SCS = 4
+        DS_VIDANGE = 0.15D0
+        ALPHA_SWI = 1.D0
         SWI_NODE = 0.D0
         CALL OV('X=C     ', X=POTMAXRET%R, C=0.D0, DIM1=NPOIN)
         CALL OV('X=C     ', X=IABST%R, C=0.D0, DIM1=NPOIN)
@@ -231,7 +237,19 @@
         IF(LT.EQ.1) THEN
           READ(UL,'(A)') LINE1
           IF(INDEX(LINE1,'#SWI').GT.0) THEN
-            READ(UL,*) HAS_SWI, NP_SWI
+            READ(UL,'(A)') LINE2_SWI
+            RAINDEF_SCS = 4
+            DS_VIDANGE = 0.15D0
+            ALPHA_SWI = 1.D0
+            READ(LINE2_SWI,*,IOSTAT=IOS_SWI) HAS_SWI, NP_SWI,
+     &                                      RAINDEF_SCS, DS_VIDANGE,
+     &                                      ALPHA_SWI
+            IF(IOS_SWI.NE.0) THEN
+              RAINDEF_SCS = 4
+              DS_VIDANGE = 0.15D0
+              ALPHA_SWI = 1.D0
+              READ(LINE2_SWI,*) HAS_SWI, NP_SWI
+            ENDIF
             NLINE_SWI = 2
             IF(HAS_SWI.EQ.1 .AND. NP_SWI.GT.0) THEN
               ALLOCATE(X_SWI(NP_SWI), Y_SWI(NP_SWI), V_SWI(NP_SWI))
@@ -311,7 +329,8 @@
         IF(AT.EQ.DT) THEN
           ALLOCATE(MM_AT2_S(NPOIN))
 	      CALL RAIN_INTERPOL(NPOIN,MM_AT2_S,AT1,AT2,FILES,
-     &                       HAS_SWI,SWI_NODE)
+     &                       HAS_SWI,SWI_NODE,RAINDEF_SCS,
+     &                       DS_VIDANGE,ALPHA_SWI)
 	    ENDIF
 !
         IF(AT.LT.AT1) THEN
@@ -330,7 +349,8 @@
         ELSE
 		  AT1=AT2	
 		  CALL RAIN_INTERPOL(NPOIN,MM_AT2_S,AT1,AT2,FILES,
-     &                       HAS_SWI,SWI_NODE)
+     &                       HAS_SWI,SWI_NODE,RAINDEF_SCS,
+     &                       DS_VIDANGE,ALPHA_SWI)
           GO TO 11
 
         ENDIF		
@@ -466,10 +486,26 @@
         CALL OS('X=C     ',X=T10,C=1.D0)
       ENDIF
 !
+!     FILL NODAL RAINFALL DEPTH DP_MM (MM) FOR PRODUCTION BRANCHES
+      IF(RAINDEF.EQ.4) THEN
+        DO I=1,NPOIN
+          DP_MM(I) = RFM_S(I) * 1000.D0
+        ENDDO
+      ELSE
+        DO I=1,NPOIN
+          DP_MM(I) = RFM * 1000.D0
+        ENDDO
+      ENDIF
+!
+!     MARCHANDISE (2007) CONTINUOUS RESERVOIR MODEL (RAINDEF_SCS = 5 OR 6)
+      IF(RAINDEF_SCS.EQ.5 .OR. RAINDEF_SCS.EQ.6) THEN
+        CALL STEP_SCS_MARCHANDISE()
+        RETURN
+      ENDIF
+!
 !     OPTIONAL CONTINUOUS SWI MODULATION (TRAMBLAY ET AL., 2010)
 !     MUST RUN BEFORE HAWKINS INITIAL ABSTRACTION CONVERSION (IASCNOPT=2)
       IF(LT.EQ.1 .AND. HAS_SWI.EQ.1) THEN
-        ALPHA_SWI = 1.D0
         DO I=1,NPOIN
           IF(CN%R(I).LT.95.D0) THEN
             CN1 = (4.2D0 * CN%R(I)) / (10.D0 - 0.058D0 * CN%R(I))
@@ -658,4 +694,92 @@
 !
 !
       RETURN
+!
+      CONTAINS
+!
+      SUBROUTINE STEP_SCS_MARCHANDISE()
+        DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE, SAVE :: S_MAX_ARR
+        DOUBLE PRECISION, DIMENSION(:), ALLOCATABLE, SAVE :: H_RES
+        INTEGER :: II
+        DOUBLE PRECISION :: CN_LOC, CN1_M, CN3_M, S2_M, S3_M, SWI_M
+        DOUBLE PRECISION :: DS_SEC, C_RUNOFF, DP_NET, H_TMP, R_MPS
+!
+        IF(LT.EQ.1) THEN
+          IF(.NOT.ALLOCATED(S_MAX_ARR)) ALLOCATE(S_MAX_ARR(NPOIN))
+          IF(.NOT.ALLOCATED(H_RES)) ALLOCATE(H_RES(NPOIN))
+          DO II=1,NPOIN
+            CN_LOC = CN%R(II)
+            IF(CN_LOC.GE.95.D0) THEN
+              S_MAX_ARR(II) = 0.D0
+              H_RES(II) = 0.D0
+            ELSE
+              IF(IASCNOPT.EQ.2) THEN
+                CN_LOC = 100.D0 / (1.879D0 *
+     &            (100.D0 / MAX(CN_LOC, 1.D-6) - 1.D0)**1.15D0 + 1.D0)
+              ENDIF
+              CN1_M = (4.2D0 * CN_LOC) / (10.D0 - 0.058D0 * CN_LOC)
+              CN1_M = MIN(MAX(CN1_M, 1.D0), 99.9D0)
+              S_MAX_ARR(II) = 25.4D0 * (1000.D0 / CN1_M - 10.D0)
+              IF(RAINDEF_SCS.EQ.5) THEN
+                IF(AMC.EQ.1) THEN
+                  H_RES(II) = 0.D0
+                ELSEIF(AMC.EQ.2) THEN
+                  S2_M = 25.4D0 *
+     &              (1000.D0 / MIN(MAX(CN_LOC,1.D0),99.9D0) - 10.D0)
+                  H_RES(II) = MAX(0.D0, S_MAX_ARR(II) - S2_M)
+                ELSEIF(AMC.EQ.3) THEN
+                  CN3_M = (23.D0 * CN_LOC) / (10.D0 + 0.13D0 * CN_LOC)
+                  CN3_M = MIN(MAX(CN3_M, 1.D0), 99.9D0)
+                  S3_M = 25.4D0 * (1000.D0 / CN3_M - 10.D0)
+                  H_RES(II) = MAX(0.D0, S_MAX_ARR(II) - S3_M)
+                ELSE
+                  WRITE(LU,*) 'RUNOFF_SCS_CN : INVALID AMC OPTION: ',AMC
+                  CALL PLANTE(1)
+                  STOP
+                ENDIF
+              ELSE
+                SWI_M = MIN(MAX(SWI_NODE(II), 0.D0), 1.D0)
+                H_RES(II) = S_MAX_ARR(II) *
+     &                      (1.D0 - (1.D0 - SWI_M) ** ALPHA_SWI)
+              ENDIF
+            ENDIF
+          ENDDO
+          IF(ENTET) THEN
+            WRITE(LU,*) 'RUNOFF_SCS_CN : MARCHANDISE (2007) RAINDEF=',
+     &                  RAINDEF_SCS, ' DS_VIDANGE=', DS_VIDANGE,
+     &                  ' ALPHA_SWI=', ALPHA_SWI
+          ENDIF
+        ENDIF
+!
+        DS_SEC = DS_VIDANGE / 86400.D0
+        DO II=1,NPOIN
+          IF(S_MAX_ARR(II).LE.0.D0) THEN
+            C_RUNOFF = 1.D0
+            DP_NET = DP_MM(II)
+          ELSE
+            C_RUNOFF = (H_RES(II) / S_MAX_ARR(II)) ** 2
+            C_RUNOFF = MIN(MAX(C_RUNOFF, 0.D0), 1.D0)
+            DP_NET = C_RUNOFF * DP_MM(II)
+            H_TMP = MIN(S_MAX_ARR(II),
+     &                  H_RES(II) + (1.D0 - C_RUNOFF) * DP_MM(II))
+            H_RES(II) = H_TMP * EXP(-DS_SEC * DT)
+          ENDIF
+          R_MPS = (DP_NET / 1000.D0) / DT
+          PLUIE%R(II) = MAX(R_MPS, -MAX(HN%R(II), 0.D0) / DT)
+          ACCR%R(II) = ACCR%R(II) + DP_MM(II) / 1000.D0
+          ACCROFF(II) = ACCROF_OLD%R(II) + DP_NET / 1000.D0
+          PRIVE%ADR(2)%P%R(II) = CN%R(II)
+          PRIVE%ADR(3)%P%R(II) = ACCR%R(II)
+          PRIVE%ADR(4)%P%R(II) = ACCROFF(II)
+          ACCROF_OLD%R(II) = ACCROFF(II)
+        ENDDO
+!
+        IF(ENTET) THEN
+          WRITE(LU,*) ' '
+          WRITE(LU,50) ACCR%R(1)
+        ENDIF
+50      FORMAT(/,80('-'),/,5X,'RUNOFF_SCS_CN : ACCUMULATED RAINFALL : ',
+     &          G16.7,' M'/,80('-'),/)
+      END SUBROUTINE STEP_SCS_MARCHANDISE
+!
       END

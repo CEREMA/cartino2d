@@ -403,9 +403,31 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         #-------------------------------------------------------------------------------------------------------------------------------------------        
       }
       
-      # Injection optionnelle du SWI quotidien SIM2 (uniquement sur rejeu d'événement réel EVT/EVTS)
+      # Injection optionnelle du modèle de production / SWI quotidien SIM2 dans T2DFO1
       swi_active <- exists("SWI", inherits = TRUE) && isTRUE(get("SWI", inherits = TRUE))
-      if (swi_active) {
+      raindef_val <- if (exists("RAINDEF", inherits = TRUE) && !is.null(get("RAINDEF", inherits = TRUE)) && !is.na(get("RAINDEF", inherits = TRUE))) {
+        as.integer(get("RAINDEF", inherits = TRUE))
+      } else {
+        4L
+      }
+      ds_vidange_val <- if (exists("DS_VIDANGE", inherits = TRUE) && !is.null(get("DS_VIDANGE", inherits = TRUE)) && !is.na(get("DS_VIDANGE", inherits = TRUE))) {
+        as.numeric(get("DS_VIDANGE", inherits = TRUE))
+      } else {
+        0.15
+      }
+      alpha_swi_val <- if (exists("ALPHA_SWI", inherits = TRUE) && !is.null(get("ALPHA_SWI", inherits = TRUE)) && !is.na(get("ALPHA_SWI", inherits = TRUE))) {
+        as.numeric(get("ALPHA_SWI", inherits = TRUE))
+      } else {
+        1.0
+      }
+
+      if (raindef_val == 6L && !(Type %in% c("EVT", "EVTS"))) {
+        warning(paste0("[SWI] RAINDEF=6 (SWI) non autorisé sur pluie statistique/projet (", Type, " : ", Nom_Ent, "). Bascule automatique sur RAINDEF=5 (Marchandise AMC standard)."))
+        raindef_val <- 5L
+      }
+
+      need_swi <- (raindef_val == 6L) || (raindef_val == 4L && swi_active)
+      if (need_swi) {
         if (Type %in% c("EVT", "EVTS")) {
           digits_dt <- gsub("[^0-9]", "", name_split[5])
           dt_local <- if (nchar(digits_dt) >= 12) {
@@ -416,14 +438,22 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
             as.POSIXct(NA)
           }
           if (is.na(dt_local)) {
-            warning(paste("[SWI] Impossible de parser la date de début d'événement depuis :", Nom_Ent, "-> AMC standard conservé."))
+            warning(paste("[SWI] Impossible de parser la date de début d'événement depuis :", Nom_Ent, "-> repli AMC standard."))
+            if (raindef_val == 6L) {
+              prepend_swi_header_rain_file(hyeto_name, swi_df = NULL, raindef_scs = 5L,
+                                           ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
+            }
           } else {
             swi_df <- fetch_sim2_swi_points(contour, dt_local)
-            prepend_swi_header_rain_file(hyeto_name, swi_df)
+            prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df, raindef_scs = raindef_val,
+                                         ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
           }
         } else {
           warning(paste0("[SWI] Option SWI=TRUE ignorée pour la pluie statistique/projet (", Type, " : ", Nom_Ent, "). Le paramètre AMC standard du .cas est conservé."))
         }
+      } else if (raindef_val == 5L) {
+        prepend_swi_header_rain_file(hyeto_name, swi_df = NULL, raindef_scs = 5L,
+                                     ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
       }
       
       ###### 
