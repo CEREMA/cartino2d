@@ -1277,10 +1277,12 @@ prepend_swi_header_rain_file <- function(rain_file, swi_df = NULL, raindef_scs =
 
 # Registre des fonctions de production hydrologiques supportees par Cartino2D
 FPROD_REGISTRY <- list(
-  SCS       = list(code = "SCS",       tag = "SCS",     raindef_scs = 4L, use_swi = FALSE),
-  SCS_SWI   = list(code = "SCS_SWI",   tag = "SCSSWI",  raindef_scs = 4L, use_swi = TRUE),
-  SCS_C     = list(code = "SCS_C",     tag = "SCSC",    raindef_scs = 5L, use_swi = FALSE),
-  SCS_C_SWI = list(code = "SCS_C_SWI", tag = "SCSCSWI", raindef_scs = 6L, use_swi = TRUE)
+  SCS       = list(code = "SCS",       tag = "SCS",     model = 1L, raindef_scs = 4L, use_swi = FALSE),
+  SCS_SWI   = list(code = "SCS_SWI",   tag = "SCSSWI",  model = 1L, raindef_scs = 4L, use_swi = TRUE),
+  SCS_C     = list(code = "SCS_C",     tag = "SCSC",    model = 1L, raindef_scs = 5L, use_swi = FALSE),
+  SCS_C_SWI = list(code = "SCS_C_SWI", tag = "SCSCSWI", model = 1L, raindef_scs = 6L, use_swi = TRUE),
+  GA        = list(code = "GA",        tag = "GA",      model = 3L, raindef_scs = 7L, use_swi = FALSE),
+  GA_SWI    = list(code = "GA_SWI",    tag = "GASWI",   model = 3L, raindef_scs = 7L, use_swi = TRUE)
 )
 
 #' Resout la liste des fonctions de production a lancer pour un evenement
@@ -1321,7 +1323,10 @@ c2d_resolve_fprod <- function(Type = NULL)
     "SCSCSWI" = "SCS_C_SWI",
     "SCSSWI" = "SCS_SWI",
     "MARCH" = "SCS_C",
-    "MARCH_SWI" = "SCS_C_SWI"
+    "MARCH_SWI" = "SCS_C_SWI",
+    "GASWI" = "GA_SWI",
+    "GREEN_AMPT" = "GA",
+    "GREEN_AMPT_SWI" = "GA_SWI"
   )
   raw_codes <- ifelse(raw_codes %in% names(alias_map), alias_map[raw_codes], raw_codes)
 
@@ -1362,7 +1367,7 @@ c2d_resolve_fprod <- function(Type = NULL)
         }
         next
       } else {
-        fallback_cd <- if (item$raindef_scs == 6L) "SCS_C" else "SCS"
+        fallback_cd <- if (identical(item$model, 3L)) "GA" else if (item$raindef_scs == 6L) "SCS_C" else "SCS"
         warning(paste0("[FPROD] '", cd, "' (SWI) non autorisé sur pluie statistique (", Type,
                        ") sans SWI_STAT. Bascule automatique sur '", fallback_cd, "'."))
         item <- FPROD_REGISTRY[[fallback_cd]]

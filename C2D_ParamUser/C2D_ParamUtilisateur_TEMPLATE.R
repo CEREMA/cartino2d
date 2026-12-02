@@ -68,12 +68,17 @@ CN_100          <- FALSE
 #   "SCS_SWI"   = SCS-CN standard initialisé par SWI SIM2 (EVT/EVTS uniquement) -> tag _SCSSWI
 #   "SCS_C"     = SCS continu avec vidange (Marchandise 2007, initialisé AMC)   -> tag _SCSC
 #   "SCS_C_SWI" = SCS continu avec vidange initialisé par SWI SIM2 (EVT/EVTS)   -> tag _SCSCSWI
+#   "GA"        = Green-Ampt (RAINFALL-RUNOFF MODEL = 3, KS en mm/h dans .slf)  -> tag _GA
+#   "GA_SWI"    = Green-Ampt avec THETAI initialisé spatialement par SWI SIM2   -> tag _GASWI
 FPROD           <- c("SCS")
-# Exemple multi-fonctions : FPROD <- c("SCS", "SCS_SWI", "SCS_C", "SCS_C_SWI")
+# Exemple multi-fonctions : FPROD <- c("SCS", "SCS_SWI", "SCS_C", "SCS_C_SWI", "GA", "GA_SWI")
 
 # Paramètres physiques associés (utilisés uniquement par les fonctions concernées) :
 DS_VIDANGE      <- 0.15   # Coefficient de vidange continue du réservoir sol SCS_C (jour^-1, défaut 0.15)
 ALPHA_SWI       <- 1.0    # Facteur d'échelle appliqué au SWI SIM2 pour l'initialisation (défaut 1.0)
+GA_SUCTION      <- 0.1    # Green-Ampt : succion au front d'humectation SUCTION (m, défaut 0.1)
+GA_THETAI       <- 0.0    # Green-Ampt : teneur en eau initiale INITIAL WATER CONTENT (défaut 0.0)
+GA_THETAS       <- 0.2    # Green-Ampt : teneur en eau à saturation SATURATED WATER CONTENT (défaut 0.2)
 
 # SWI homogène imposé sur les pluies statistiques (SHYS, HIST, SCE — hors EVT/EVTS) :
 # NULL = désactivé ; vecteur numérique (ex. c(0.1, 0.5, 0.7, 0.9)) = génère 1 scénario par valeur de SWI

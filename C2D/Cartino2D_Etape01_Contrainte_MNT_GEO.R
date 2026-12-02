@@ -1150,6 +1150,12 @@ Etape1_MNT = function(dsnlayerC,
     TAParamH = contour$Friction
     Etape1_CNFriction(NomParamH,TAParamH,crs,contour_segm,dsnlayerC,nomcontour)
   }
+  if ("KS" %in% names(contour) && !is.na(contour$KS) && nzchar(as.character(contour$KS)) && is.na(as.numeric(contour$KS)) == TRUE)
+  {
+    NomParamH = "KS"
+    TAParamH = contour$KS
+    Etape1_CNFriction(NomParamH,TAParamH,crs,contour_segm,dsnlayerC,nomcontour)
+  }
   
   Gestion_Sections_Controle(dsnlayer, dsnlayerC, contour, 0)
   
