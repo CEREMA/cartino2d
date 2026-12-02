@@ -215,9 +215,9 @@ ecriture_fichier_sh <- function(casfiles, dto_, dirs){
 }
 
 ecriture_fichier_slurm <- function(casfiles, dto_, dirs){
-  
+  .c2d_last_slurm_ts <<- format(Sys.time(), "%Y%m%d_%H%M%S")
   fun_doss <- function(x){
-    dto_[x] <- file.path(dirs,paste0(nomcontour,"_",as.character(x),".slurm"))
+    dto_[x] <- file.path(dirs,paste0(nomcontour,"_",.c2d_last_slurm_ts,"_",as.character(x),".slurm"))
   }
   dto_ <- sapply(X =1:length(casfiles),FUN = fun_doss )
   file.create(dto_)
@@ -560,9 +560,10 @@ launch_cluster_margny <- function(){
     # ssh::scp_upload(session, file_path,to = dir_cluster)
     
     
+    slurm_suf <- if (exists(".c2d_last_slurm_ts", inherits = TRUE)) paste0("_", .c2d_last_slurm_ts) else ""
     for (i in 1:length(casfiles)) {
       session <- ssh::ssh_connect(host = hoteDTecREM,clef_margny)
-      out <- ssh_exec_wait(session, command = c(paste0('cd ',dir_cluster2),paste0('chmod u+x ',nomcontour,"_",as.character(i),".slurm")))
+      out <- ssh_exec_wait(session, command = c(paste0('cd ',dir_cluster2),paste0('chmod u+x ',nomcontour,slurm_suf,"_",as.character(i),".slurm")))
     }
     # if(!exists('list_jobs')){
     #   list_jobs <<- vector("list", length(nsecteur))
@@ -573,7 +574,7 @@ launch_cluster_margny <- function(){
       jobid <- capture.output(str(ssh_exec_wait(session, 
                                                 command = c(paste0("cd ",dir_cluster2)
                                                             ,paste0('sbatch ' ,'./',nomcontour,
-                                                                    "_",as.character(i),'.slurm')))))[1]  
+                                                                    slurm_suf,"_",as.character(i),'.slurm')))))[1]  
       
       jobids[i] <- as.character(as.numeric(gsub("\\D", "", jobid)))
       
@@ -1997,7 +1998,9 @@ batchfilescalar <- function()
 {
   
   templatepath <- file.path(chem_routine,"C2D\\_Cartino2D_PreRequis\\lancer_calcul_v8p4_auto.bat")
-  batfile <- file.path(dsnlayerC,paste0(nomcontour,".bat"))
+  run_ts <- format(Sys.time(), "%Y%m%d_%H%M%S")
+  batfile <- file.path(dsnlayerC,paste0(nomcontour,"_",run_ts,".bat"))
+  .c2d_last_batfile <<- basename(batfile)
   file.copy(from = templatepath,to = batfile,overwrite = TRUE)
   
   x = readLines(batfile)
@@ -2020,7 +2023,9 @@ batchfilescalar <- function()
 batchfileparallel <- function()
 {
   templatepath <- file.path(chem_routine,"C2D\\_Cartino2D_PreRequis\\lancer_calcul_v8p4_auto.bat")
-  batfile <- file.path(dsnlayerC,paste0(nomcontour,".bat"))
+  run_ts <- format(Sys.time(), "%Y%m%d_%H%M%S")
+  batfile <- file.path(dsnlayerC,paste0(nomcontour,"_",run_ts,".bat"))
+  .c2d_last_batfile <<- basename(batfile)
   file.copy(from = templatepath,to = batfile,overwrite = TRUE)
   
   x = readLines(batfile)
@@ -2057,6 +2062,11 @@ batchfileparallel <- function()
 
 T2D_run <- function(batfile,execpath)
 {
+  if (!file.exists(file.path(execpath, batfile)) &&
+      exists(".c2d_last_batfile", inherits = TRUE) &&
+      file.exists(file.path(execpath, get(".c2d_last_batfile", inherits = TRUE)))) {
+    batfile <- get(".c2d_last_batfile", inherits = TRUE)
+  }
   
   ## retrouver les variables d'environnement 
   # pathr <- Sys.getenv("PATH") 
