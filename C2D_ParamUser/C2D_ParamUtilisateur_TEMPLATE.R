@@ -50,6 +50,11 @@ nb_proc_preC2D  <- 1   # Nombre de cœurs pour les prétraitements PreC2D
 # -1 = Ordre décroissant (très utile pour inverser l'ordre des secteurs ou traiter de l'aval vers l'amont)
 SensCalcul      <- -1
 
+# Sélection manuelle interactive à l'Étape 5 (lancement TELEMAC local ou cluster) :
+# TRUE  = Ouvre 2 fenêtres de choix par secteur (1: scénarios/dates non encore calculés, 2: fonctions de production)
+# FALSE = Lance automatiquement tous les scénarios dont le .res n'existe pas encore (comportement standard)
+mode_scenario_manuel <- FALSE
+
 # Méthode de calcul des débits aux sections de contrôle :
 # TRUE = Nouvelle méthode de calcul vectorisée et robuste (recommandée)
 # FALSE = Ancienne méthode séquentielle

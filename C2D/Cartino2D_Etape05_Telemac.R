@@ -56,6 +56,87 @@ detect_res_files <- function(dir_from){
   
   return(res_cas_files)
 }
+
+# Cache de selection manuelle par secteur pour eviter une double fenetre (ex: slurm + sbatch)
+.c2d_manuel_cache <- new.env(parent = emptyenv())
+
+c2d_select_cas_manuel <- function(res_cas_files, dir_from) {
+  if (!(exists("mode_scenario_manuel", inherits = TRUE) && isTRUE(get("mode_scenario_manuel", inherits = TRUE)))) {
+    return(res_cas_files)
+  }
+  res_files <- res_cas_files[[1]]
+  cas_files <- res_cas_files[[2]]
+  if (length(cas_files) == 0) return(res_cas_files)
+
+  # Ne proposer que les candidats non encore calcules (.res absent)
+  todo <- !file.exists(res_files)
+  if (!any(todo)) return(list(character(0), character(0)))
+  res_todo <- res_files[todo]
+  cas_todo <- cas_files[todo]
+
+  cache_key <- normalizePath(dir_from, winslash = "/", mustWork = FALSE)
+  if (exists(cache_key, envir = .c2d_manuel_cache, inherits = FALSE)) {
+    prev_sel <- get(cache_key, envir = .c2d_manuel_cache, inherits = FALSE)
+    keep <- basename(cas_todo) %in% prev_sel
+    return(list(res_todo[keep], cas_todo[keep]))
+  }
+
+  bns <- basename(cas_todo)
+  # Extraire le tag FPROD (ex: SCS, SCSSWI, SCSC, SCSCSWI050, GA, GASWI, GAPOND, GAPONDSWI)
+  tag_pat <- "_(SCSCSWI[0-9]*|SCSSWI[0-9]*|SCSC|SCS|GAPONDSWI[0-9]*|GAPOND|GASWI[0-9]*|GA)(?=_(?:s|SHYS|spPN|spPB)(?:CC-?[0-9]+)?\\.cas$|\\.cas$)"
+  fprod_tags <- vapply(bns, function(b) {
+    m <- regmatches(b, regexpr(tag_pat, b, perl = TRUE))
+    if (length(m) == 1 && nzchar(m)) sub("^_", "", m) else "STANDARD"
+  }, character(1), USE.NAMES = FALSE)
+
+  # Extraire le nom du scenario de pluie (sans le tag FPROD ni l'extension)
+  scen_labels <- vapply(bns, function(b) {
+    s <- sub(tag_pat, "", b, perl = TRUE)
+    s <- sub("(_s|_SHYS|_spPN|_spPB)?\\.cas$", "", s)
+    s
+  }, character(1), USE.NAMES = FALSE)
+
+  sect_nom <- basename(dir_from)
+  # 1) Choix du ou des scenarios de pluie (avec dates)
+  scens_u <- sort(unique(scen_labels))
+  sel_scens <- utils::select.list(
+    scens_u,
+    preselect = scens_u,
+    title = paste0("[", sect_nom, "] Choisir les scénarios de pluie à lancer"),
+    multiple = TRUE,
+    graphics = TRUE
+  )
+  if (length(sel_scens) == 0) {
+    assign(cache_key, character(0), envir = .c2d_manuel_cache)
+    return(list(character(0), character(0)))
+  }
+
+  idx1 <- which(scen_labels %in% sel_scens)
+  tags_u <- sort(unique(fprod_tags[idx1]))
+
+  # 2) Choix des fonctions de production a lancer
+  sel_tags <- if (length(tags_u) > 1) {
+    utils::select.list(
+      tags_u,
+      preselect = tags_u,
+      title = paste0("[", sect_nom, "] Choisir les fonctions de production à lancer"),
+      multiple = TRUE,
+      graphics = TRUE
+    )
+  } else {
+    tags_u
+  }
+  if (length(sel_tags) == 0) {
+    assign(cache_key, character(0), envir = .c2d_manuel_cache)
+    return(list(character(0), character(0)))
+  }
+
+  keep <- (scen_labels %in% sel_scens) & (fprod_tags %in% sel_tags)
+  sel_bns <- bns[keep]
+  assign(cache_key, sel_bns, envir = .c2d_manuel_cache)
+  cat("[MODE_MANUEL]", sect_nom, ":", length(sel_bns), "calcul(s) sélectionné(s) sur", length(cas_todo), "en attente.\n")
+  list(res_todo[keep], cas_todo[keep])
+}
 ######################## Ecriture du fichier launch ############################
 ecriture_fichier_sh <- function(casfiles, dto_, dirs){
   
@@ -295,7 +376,7 @@ preparation_cluster <- function(){
   dir_copy_case <- paste0(dir_copy,'\\',contour$NOM)
   dir_from <- file.path(dsnlayerC)
   
-  res_cas_files <- detect_res_files(dir_from)
+  res_cas_files <- c2d_select_cas_manuel(detect_res_files(dir_from), dir_from)
   cas_files <- res_cas_files[[2]]
   dto_ <- rep("",length(cas_files))
   res_files <- res_cas_files[[1]]
@@ -421,7 +502,7 @@ launch_cluster_margny <- function(){
   
   dir_from <- file.path(dsnlayerC)
   
-  res_cas_files <- detect_res_files(dir_from)
+  res_cas_files <- c2d_select_cas_manuel(detect_res_files(dir_from), dir_from)
   res_files <- res_cas_files[[1]]
   res_exists_ <- file.exists(res_files)
   cas_files <- res_cas_files[[2]]
@@ -1501,7 +1582,7 @@ launch_cluster_tgcc <- function(){
   
   dir_from <- file.path(dsnlayerC)
   
-  res_cas_files <- detect_res_files(dir_from)
+  res_cas_files <- c2d_select_cas_manuel(detect_res_files(dir_from), dir_from)
   res_files <- res_cas_files[[1]]
   res_exists_ <- file.exists(res_files)
   cas_files <- res_cas_files[[2]]
@@ -1942,7 +2023,7 @@ batchfileparallel <- function()
   # cas_files <- list.files(dsnlayerC,pattern = "\\.cas$")
   # cas_files <- cas_files[which(cas_files!="Cartino2D.cas")]
 
-  res_cas_files <- detect_res_files(dsnlayerC)
+  res_cas_files <- c2d_select_cas_manuel(detect_res_files(dsnlayerC), dsnlayerC)
   # browser()
   res_files <- res_cas_files[[1]]
   res_exists_ <- file.exists(res_files)
