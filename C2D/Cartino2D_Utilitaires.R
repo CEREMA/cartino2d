@@ -624,10 +624,11 @@ plot_sc_obs_oh <- function() {
   
   if (length(all_cases) == 0) return(message("Aucun SC.txt ni fichier .sortie trouvé."))
   
-  path_shp <- file.path(dsnlayerC, "SectControl_Select.gpkg")
-  if(file.exists(path_shp)) sc_sf <- st_read(path_shp, quiet = TRUE) %>% mutate(ID = as.character(ID))
+  path_shp <- c2d_find_vec(dsnlayerC, "SectControl_Select")
+  if (!is.null(path_shp) && file.exists(path_shp)) sc_sf <- st_read(path_shp, quiet = TRUE) %>% mutate(ID = as.character(ID))
   
-  contour_aire <- st_read(file.path(dsnlayerC, "Step_Cartino2d_1_Contour.gpkg"), quiet = TRUE)
+  path_contour_aire <- c2d_find_vec(dsnlayerC, "Step_Cartino2d_1_Contour")
+  contour_aire <- st_read(path_contour_aire, quiet = TRUE)
   aire_val <- as.numeric(st_area(contour_aire))
   dsnscobs <- file.path(dsnlayer, "_SectionsControles", contour$NOMPOST)
   
