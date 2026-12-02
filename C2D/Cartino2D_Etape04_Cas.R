@@ -683,27 +683,20 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
                        cbind("ANTECEDENT MOISTURE CONDITIONS","ANTECEDENT MOISTURE CONDITIONS           =",AMC))
 
       # Adaptation des mots-cles .cas pour Green-Ampt (RAINFALL-RUNOFF MODEL = 3)
+      ga_extra <- NULL
       if (identical(fp_item$model, 3L)) {
-        ga_suction <- if (exists("GA_SUCTION", inherits = TRUE) && is.numeric(get("GA_SUCTION", inherits = TRUE))) get("GA_SUCTION", inherits = TRUE) else 0.1
-        ga_thetai  <- if (exists("GA_THETAI",  inherits = TRUE) && is.numeric(get("GA_THETAI",  inherits = TRUE))) get("GA_THETAI",  inherits = TRUE) else 0.0
-        ga_thetas  <- if (exists("GA_THETAS",  inherits = TRUE) && is.numeric(get("GA_THETAS",  inherits = TRUE))) get("GA_THETAS",  inherits = TRUE) else 0.2
+        ga_suction <- if (exists("GA_SUCTION", inherits = TRUE) && is.numeric(get("GA_SUCTION", inherits = TRUE))) get("GA_SUCTION", inherits = TRUE) else 0.15
+        ga_thetai  <- if (exists("GA_THETAI",  inherits = TRUE) && is.numeric(get("GA_THETAI",  inherits = TRUE))) get("GA_THETAI",  inherits = TRUE) else 0.20
+        ga_thetas  <- if (exists("GA_THETAS",  inherits = TRUE) && is.numeric(get("GA_THETAS",  inherits = TRUE))) get("GA_THETAS",  inherits = TRUE) else 0.40
         Changement <- rbind(
           Changement,
           cbind("RAINFALL-RUNOFF MODEL", "RAINFALL-RUNOFF MODEL                    =", 3)
         )
-        # Ajouter SUCTION / INITIAL WATER CONTENT / SATURATED WATER CONTENT si absents du template
-        Lignes <- Lignes[!grepl("^\\s*(SUCTION|INITIAL WATER CONTENT|SATURATED WATER CONTENT)\\s*=", Lignes)]
-        idx_rr <- grep("^\\s*RAINFALL-RUNOFF MODEL", Lignes)
         ga_extra <- c(
           paste0("SUCTION                                  = ", ga_suction),
           paste0("INITIAL WATER CONTENT                    = ", ga_thetai),
           paste0("SATURATED WATER CONTENT                  = ", ga_thetas)
         )
-        if (length(idx_rr) > 0) {
-          Lignes <- append(Lignes, ga_extra, after = idx_rr[1])
-        } else {
-          Lignes <- c(Lignes, ga_extra)
-        }
         if ("KS" %in% names(contour) && !is.na(contour$KS) && nzchar(as.character(contour$KS))) {
           Changement <- rbind(
             Changement,
@@ -722,7 +715,16 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       {
         indic=regexpr(Changement[ic,1],as.character(Lignes))
         Lignes[which(indic>-1)]=paste0(Changement[ic,2],Changement[ic,3])
-      }  
+      }
+      if (!is.null(ga_extra)) {
+        Lignes <- Lignes[!grepl("^\\s*(SUCTION|INITIAL WATER CONTENT|SATURATED WATER CONTENT)\\s*=", Lignes)]
+        idx_rr <- grep("^\\s*RAINFALL-RUNOFF MODEL", Lignes)
+        if (length(idx_rr) > 0) {
+          Lignes <- append(Lignes, ga_extra, after = idx_rr[1])
+        } else {
+          Lignes <- c(Lignes, ga_extra)
+        }
+      }
       
       # Ajout de conditions limites non constantes
       if (CLafaire==1)
