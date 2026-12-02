@@ -134,13 +134,16 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         # Suppression du mot-clé VALIDATION obsolète sous TELEMAC >= 9.0
         Lignes <- Lignes[!grepl("^\\s*VALIDATION\\s*=", Lignes)]
       }
-      # la gestion de AMC est juste pour les évèneemnts, ce serait à faire dans shyreg!!!
-      
       AMC=2
       NOMSLF=paste0(nom_Telemac,".slf")   
       print(ih)
       Nom_Ent=as.character(liste[ih,1])
       Type=liste[ih,2]
+      # Lecture generique de _AMC<1|2|3> depuis le nom de la pluie (SHYS, HIST, etc. ; defaut 2)
+      m_amc <- regmatches(Nom_Ent, regexpr("_AMC([1-3])", Nom_Ent, ignore.case = TRUE))
+      if (length(m_amc) == 1 && nzchar(m_amc)) {
+        AMC <- as.numeric(sub("^_AMC", "", m_amc, ignore.case = TRUE))
+      }
       
       if(Type=="SHYS"){
         dsnPluie_tmp = dsnPluie_tmp_SHYS
