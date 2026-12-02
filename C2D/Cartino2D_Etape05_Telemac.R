@@ -86,12 +86,21 @@ c2d_select_cas_manuel <- function(res_cas_files, dir_from) {
   tag_pat <- "_(SCSCSWI[0-9]*|SCSSWI[0-9]*|SCSC|SCS|GAPONDSWI[0-9]*|GAPOND|GASWI[0-9]*|GA)(?=_(?:s|SHYS|spPN|spPB)(?:CC-?[0-9]+)?\\.cas$|\\.cas$)"
   fprod_tags <- vapply(bns, function(b) {
     m <- regmatches(b, regexpr(tag_pat, b, perl = TRUE))
-    if (length(m) == 1 && nzchar(m)) sub("^_", "", m) else "STANDARD"
+    tag <- if (length(m) == 1 && nzchar(m)) sub("^_", "", m) else "STANDARD"
+    # Pour les variantes dependant de AMC (SCS, SCSC, STANDARD), afficher l'AMC dans le 2e menu
+    if (tag %in% c("SCS", "SCSC", "STANDARD")) {
+      m_amc <- regmatches(b, regexpr("_AMC[1-3]", b, ignore.case = TRUE))
+      if (length(m_amc) == 1 && nzchar(m_amc)) {
+        tag <- paste0(tag, " (", toupper(sub("^_", "", m_amc)), ")")
+      }
+    }
+    tag
   }, character(1), USE.NAMES = FALSE)
 
-  # Extraire le nom du scenario de pluie (sans le tag FPROD ni l'extension)
+  # Extraire le nom du scenario de pluie en coupant juste avant _AMC (sans les hypotheses)
   scen_labels <- vapply(bns, function(b) {
-    s <- sub(tag_pat, "", b, perl = TRUE)
+    s <- sub("_AMC[1-3].*$", "", b, ignore.case = TRUE)
+    s <- sub(tag_pat, "", s, perl = TRUE)
     s <- sub("(_s|_SHYS|_spPN|_spPB)?\\.cas$", "", s)
     s
   }, character(1), USE.NAMES = FALSE)
