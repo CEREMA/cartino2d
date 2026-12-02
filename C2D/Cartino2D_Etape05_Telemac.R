@@ -1991,8 +1991,7 @@ batchfileparallel <- function()
 
 T2D_run <- function(batfile,execpath)
 {
-  if (!file.exists(file.path(execpath, batfile)) &&
-      exists(".c2d_last_batfile", inherits = TRUE) &&
+  if (exists(".c2d_last_batfile", inherits = TRUE) &&
       file.exists(file.path(execpath, get(".c2d_last_batfile", inherits = TRUE)))) {
     batfile <- get(".c2d_last_batfile", inherits = TRUE)
   }
