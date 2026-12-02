@@ -1213,10 +1213,68 @@ fetch_sim2_swi_points <- function(contour, dt_local)
     do.call(rbind, pages)
   }
 
+  query_csv_gz_fallback <- function(rid) {
+    idx_r <- which(res_df$id == rid)[1]
+    if (is.na(idx_r)) return(NULL)
+    dl_url <- as.character(res_df$url[idx_r])
+    if (is.na(dl_url) || !nzchar(dl_url)) return(NULL)
+
+    cache_dir <- if (exists("dsnlayer", inherits = TRUE) && is.character(get("dsnlayer", inherits = TRUE)) && dir.exists(get("dsnlayer", inherits = TRUE))) {
+      file.path(get("dsnlayer", inherits = TRUE), "_cache_SIM2")
+    } else {
+      file.path(tempdir(), "sim2_cache")
+    }
+    if (!dir.exists(cache_dir)) dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+    cache_file <- file.path(cache_dir, paste0(gsub("[^A-Za-z0-9_-]", "_", titles[idx_r]), ".csv.gz"))
+
+    if (!file.exists(cache_file) || file.info(cache_file)$size < 1024) {
+      cat("[SWI] Repli téléchargement direct :", titles[idx_r], "->", cache_file, "\n")
+      old_to <- getOption("timeout")
+      options(timeout = max(300, if (is.null(old_to)) 60 else old_to))
+      on.exit(options(timeout = old_to), add = TRUE)
+      ok_dl <- tryCatch({
+        utils::download.file(dl_url, destfile = cache_file, mode = "wb", quiet = TRUE)
+        TRUE
+      }, error = function(e) FALSE)
+      if (!ok_dl || !file.exists(cache_file)) return(NULL)
+    } else {
+      cat("[SWI] Lecture depuis le cache local :", basename(cache_file), "\n")
+    }
+
+    con <- gzfile(cache_file, open = "rt")
+    on.exit(close(con), add = TRUE)
+    hdr <- readLines(con, n = 1L, warn = FALSE)
+    if (length(hdr) == 0) return(NULL)
+    pat_date <- paste0(";", date_swi, ";")
+    matched <- character(0)
+    repeat {
+      chunk <- readLines(con, n = 100000L, warn = FALSE)
+      if (length(chunk) == 0) break
+      hit <- chunk[grepl(pat_date, chunk, fixed = TRUE)]
+      if (length(hit) > 0) matched <- c(matched, hit)
+    }
+    if (length(matched) == 0) return(NULL)
+
+    df_d <- utils::read.csv2(text = paste(c(hdr, matched), collapse = "\n"),
+                             stringsAsFactors = FALSE, check.names = FALSE)
+    lx <- suppressWarnings(as.numeric(df_d$LAMBX))
+    ly <- suppressWarnings(as.numeric(df_d$LAMBY))
+    keep <- !is.na(lx) & !is.na(ly) & lx > xmin_hm & lx < xmax_hm & ly > ymin_hm & ly < ymax_hm
+    df_d <- df_d[keep, , drop = FALSE]
+    if (nrow(df_d) == 0) return(NULL)
+    df_d
+  }
+
   df_raw <- NULL
   for (rid in cand_ids) {
     df_raw <- query_resource(rid)
     if (!is.null(df_raw) && nrow(df_raw) > 0) break
+  }
+  if (is.null(df_raw) || nrow(df_raw) == 0) {
+    for (rid in cand_ids) {
+      df_raw <- query_csv_gz_fallback(rid)
+      if (!is.null(df_raw) && nrow(df_raw) > 0) break
+    }
   }
   if (is.null(df_raw) || nrow(df_raw) == 0) {
     stop(paste("[SWI] Aucune donnée SIM2 retournée pour DATE =", date_swi, "sur l'emprise", xmin_hm, xmax_hm, ymin_hm, ymax_hm))
