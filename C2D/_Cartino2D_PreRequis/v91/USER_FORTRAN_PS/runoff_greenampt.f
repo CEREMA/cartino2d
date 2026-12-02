@@ -37,7 +37,7 @@
       DOUBLE PRECISION, SAVE :: ALPHA_SWI_HDR = 1.D0
       DOUBLE PRECISION, PARAMETER :: EPS = 1.D-6
       DOUBLE PRECISION :: RAIN_MPS_GEO,CC,RFM_RATE,THETAI_LOC
-      DOUBLE PRECISION :: AVAIL,DINF
+      DOUBLE PRECISION :: AVAIL,DINF,CN_LOC,S_MM
       DOUBLE PRECISION :: DIST_SQ,MIN_DIST_SQ,XI,YI,X_REEL,Y_REEL
       CHARACTER(LEN=256) :: LINE1,LINE2
 !
@@ -59,9 +59,6 @@
         CALL OV('X=C     ', X=ACCROF_OLD%R, C=0.D0, DIM1=NPOIN)
         CALL OV('X=C     ', X=ACCR%R, C=0.D0, DIM1=NPOIN)
         CALL OV('X=C     ', X=ACCINF%R, C=0.D0, DIM1=NPOIN)
-!
-!       READ KS (MM/H) FROM PRIVATE VARIABLE 1 IN GEOMETRY FILE
-        CALL OV('X=Y     ', X=KS%R, Y=PRIVE%ADR(1)%P%R, DIM1=NPOIN)
 !
 !       OPEN T2DFO1, PARSE OPTIONAL #SWI HEADER AND AUTO-DETECT RAINDEF (3 vs 4)
         UL_RAIN = FILES(T2DFO1)%LU
@@ -152,6 +149,23 @@
             READ(LINE2,*) AT1_R
             READ(UL_RAIN,*) AT2_R, MM_AT2
           ENDIF
+!       INITIALIZE KS (MM/H) FROM PRIVE%ADR(1):
+!       - RAINDEF_HDR = 7 ou 8   : PRIVE(1) est directement KS (mm/h)
+!       - RAINDEF_HDR = 17 ou 18 : repli empirique CN -> KS (mm/h)
+        IF(RAINDEF_HDR.EQ.17 .OR. RAINDEF_HDR.EQ.18) THEN
+          DO I = 1, NPOIN
+            CN_LOC = PRIVE%ADR(1)%P%R(I)
+            IF(CN_LOC.GE.98.D0) THEN
+              KS%R(I) = 0.D0
+            ELSE
+              CN_LOC = MAX(CN_LOC, 30.D0)
+              S_MM = 25.4D0 * (1000.D0 / CN_LOC - 10.D0)
+              KS%R(I) = MIN(0.006D0 * (S_MM**1.5D0), 120.D0)
+            ENDIF
+          ENDDO
+          WRITE(LU,*) 'RUNOFF_GREENAMPT: KS (MM/H) ESTIME DEPUIS CN'
+        ELSE
+          CALL OV('X=Y     ', X=KS%R, Y=PRIVE%ADR(1)%P%R, DIM1=NPOIN)
         ENDIF
       ENDIF
 !
@@ -228,7 +242,7 @@
         IF(ACCINF%R(I).LE.0.D0) THEN
           FCAPA(I) = 1000000.D0
         ELSE
-          IF(RAINDEF_HDR.EQ.8) THEN
+          IF(RAINDEF_HDR.EQ.8 .OR. RAINDEF_HDR.EQ.18) THEN
             CC = MAX(HN%R(I), 0.D0)
           ELSE
             CC = ACCR%R(I) - ACCINF%R(I)
@@ -241,7 +255,7 @@
 !
 !     ACCUMULATED RAINFALL, INFILTRATION AND RUNOFF
       CALL OV('X=X+Y   ', X=ACCR%R, Y=RFM, DIM1=NPOIN)
-      IF(RAINDEF_HDR.EQ.8) THEN
+      IF(RAINDEF_HDR.EQ.8 .OR. RAINDEF_HDR.EQ.18) THEN
         DO I = 1, NPOIN
           AVAIL = RFM(I) + MAX(HN%R(I), 0.D0)
           DINF = MIN(FCAPA(I)*DT, AVAIL)

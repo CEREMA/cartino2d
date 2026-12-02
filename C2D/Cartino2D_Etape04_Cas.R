@@ -455,6 +455,13 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         hyeto_name <- file.path(dsnlayerC, hyeto_nom)
         file.copy(hyeto_name_base, hyeto_name, overwrite = TRUE)
 
+        has_ks_sect <- ("KS" %in% names(contour)) && !is.na(contour$KS) && nzchar(as.character(contour$KS))
+        rdef_eff <- fp_item$raindef_scs
+        if (identical(fp_item$model, 3L) && !has_ks_sect) {
+          # Repli CN -> KS (mm/h) dans runoff_greenampt.f : 7->17 (GA), 8->18 (GA_POND)
+          rdef_eff <- rdef_eff + 10L
+        }
+
         if (isTRUE(fp_item$use_swi) && !is.null(fp_item$swi_const)) {
           # SWI homogene impose (pluie statistique avec SWI_STAT) : 1 point au centroide -> valeur uniforme partout
           ctr_xy <- suppressWarnings(sf::st_coordinates(sf::st_centroid(sf::st_geometry(contour))))[1, ]
@@ -463,13 +470,13 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
             Y_L93 = round(as.numeric(ctr_xy[2]), 2),
             SWI_Q = as.numeric(fp_item$swi_const)
           )
-          prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_const, raindef_scs = fp_item$raindef_scs,
+          prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_const, raindef_scs = rdef_eff,
                                        ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
         } else if (isTRUE(fp_item$use_swi) && !is.null(swi_df_event)) {
-          prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_event, raindef_scs = fp_item$raindef_scs,
+          prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_event, raindef_scs = rdef_eff,
                                        ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
-        } else if (fp_item$raindef_scs %in% c(5L, 6L, 8L)) {
-          rdef_noswi <- if (identical(fp_item$raindef_scs, 8L)) 8L else 5L
+        } else if (rdef_eff %in% c(5L, 6L, 8L, 17L, 18L)) {
+          rdef_noswi <- if (rdef_eff == 6L) 5L else rdef_eff
           prepend_swi_header_rain_file(hyeto_name, swi_df = NULL, raindef_scs = rdef_noswi,
                                        ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
         }
