@@ -1274,3 +1274,82 @@ prepend_swi_header_rain_file <- function(rain_file, swi_df = NULL, raindef_scs =
       "(RAINDEF=", as.integer(raindef_scs), "| HAS_SWI=", has_swi_flag,
       "| NP_SWI=", np_swi, "| DS_VIDANGE=", ds_vidange, "| ALPHA_SWI=", alpha_swi, ")\n")
 }
+
+# Registre des fonctions de production hydrologiques supportees par Cartino2D
+FPROD_REGISTRY <- list(
+  SCS       = list(code = "SCS",       tag = "SCS",     raindef_scs = 4L, use_swi = FALSE),
+  SCS_SWI   = list(code = "SCS_SWI",   tag = "SCSSWI",  raindef_scs = 4L, use_swi = TRUE),
+  SCS_C     = list(code = "SCS_C",     tag = "SCSC",    raindef_scs = 5L, use_swi = FALSE),
+  SCS_C_SWI = list(code = "SCS_C_SWI", tag = "SCSCSWI", raindef_scs = 6L, use_swi = TRUE)
+)
+
+#' Resout la liste des fonctions de production a lancer pour un evenement
+#' Compatible avec FPROD (vecteur) et avec les anciens parametres SWI / RAINDEF.
+c2d_resolve_fprod <- function(Type = NULL)
+{
+  raw_codes <- NULL
+  if (exists("FPROD", inherits = TRUE)) {
+    val <- get("FPROD", inherits = TRUE)
+    if (!is.null(val) && length(val) > 0 && !all(is.na(val))) {
+      raw_codes <- toupper(trimws(as.character(val)))
+      raw_codes <- raw_codes[nzchar(raw_codes)]
+    }
+  }
+
+  # Retro-compatibilite si FPROD n'est pas defini : utiliser RAINDEF + SWI
+  if (is.null(raw_codes) || length(raw_codes) == 0) {
+    swi_active <- exists("SWI", inherits = TRUE) && isTRUE(get("SWI", inherits = TRUE))
+    raindef_val <- if (exists("RAINDEF", inherits = TRUE) && !is.null(get("RAINDEF", inherits = TRUE)) && !is.na(get("RAINDEF", inherits = TRUE))) {
+      as.integer(get("RAINDEF", inherits = TRUE))
+    } else {
+      4L
+    }
+    raw_codes <- if (raindef_val == 6L) {
+      "SCS_C_SWI"
+    } else if (raindef_val == 5L) {
+      "SCS_C"
+    } else if (swi_active) {
+      "SCS_SWI"
+    } else {
+      "SCS"
+    }
+  }
+
+  # Alias conviviaux
+  alias_map <- c(
+    "SCSC" = "SCS_C",
+    "SCSCSWI" = "SCS_C_SWI",
+    "SCSSWI" = "SCS_SWI",
+    "MARCH" = "SCS_C",
+    "MARCH_SWI" = "SCS_C_SWI"
+  )
+  raw_codes <- ifelse(raw_codes %in% names(alias_map), alias_map[raw_codes], raw_codes)
+
+  is_evt <- is.null(Type) || (Type %in% c("EVT", "EVTS"))
+  resolved <- list()
+  seen <- character(0)
+
+  for (cd in raw_codes) {
+    if (!(cd %in% names(FPROD_REGISTRY))) {
+      warning(paste0("[FPROD] Fonction de production inconnue ignorée : '", cd,
+                     "' (valeurs acceptées : ", paste(names(FPROD_REGISTRY), collapse = ", "), ")."))
+      next
+    }
+    item <- FPROD_REGISTRY[[cd]]
+    if (isTRUE(item$use_swi) && !is_evt) {
+      fallback_cd <- if (item$raindef_scs == 6L) "SCS_C" else "SCS"
+      warning(paste0("[FPROD] '", cd, "' (SWI) non autorisé sur pluie statistique (", Type,
+                     "). Bascule automatique sur '", fallback_cd, "'."))
+      item <- FPROD_REGISTRY[[fallback_cd]]
+    }
+    if (!(item$code %in% seen)) {
+      seen <- c(seen, item$code)
+      resolved[[length(resolved) + 1L]] <- item
+    }
+  }
+
+  if (length(resolved) == 0) {
+    resolved[[1L]] <- FPROD_REGISTRY[["SCS"]]
+  }
+  resolved
+}

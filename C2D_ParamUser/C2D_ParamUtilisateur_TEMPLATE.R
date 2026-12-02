@@ -57,24 +57,23 @@ newmethodsc     <- TRUE
 
 
 ####################################################################################################################
-#### HYDROLOGIE & FONCTIONS DE PRODUCTION (SCS-CN, SWI, Marchandise 2007) ##########################################
+#### HYDROLOGIE & FONCTIONS DE PRODUCTION (SCS-CN, SCS continu / Marchandise 2007, SWI) ############################
 ####################################################################################################################
 
 # Option historique CN 100 : forcer le Curve Number à 100 (ruissellement total sans infiltration, laisser FALSE)
 CN_100          <- FALSE
 
-# Initialisation continue de l'humidité du sol SCS-CN par le SWI quotidien SIM2 (Météo-France, grille 8 km) :
-# TRUE  = Active le pilotage par SWI (uniquement lors d'un rejeu d'événement réel EVT/EVTS ; ignoré avec avertissement sur pluie statistique)
-# FALSE = Fonctionnement standard via ANTECEDENT MOISTURE CONDITIONS (AMC) du fichier .cas
-SWI             <- FALSE
+# Vecteur des fonctions de production à lancer pour chaque événement (1 ou plusieurs ; tag ajouté aux .cas/.res/.txt) :
+#   "SCS"       = SCS-CN standard Cartino2D (initialisé par AMC)                -> tag _SCS
+#   "SCS_SWI"   = SCS-CN standard initialisé par SWI SIM2 (EVT/EVTS uniquement) -> tag _SCSSWI
+#   "SCS_C"     = SCS continu avec vidange (Marchandise 2007, initialisé AMC)   -> tag _SCSC
+#   "SCS_C_SWI" = SCS continu avec vidange initialisé par SWI SIM2 (EVT/EVTS)   -> tag _SCSCSWI
+FPROD           <- c("SCS")
+# Exemple multi-fonctions : FPROD <- c("SCS", "SCS_SWI", "SCS_C", "SCS_C_SWI")
 
-# Modèle de production SCS-CN dans RUNOFF_SCS_CN.f :
-# 4 = Formulation SCS-CN standard Cartino2D (par défaut)
-# 5 = Formulation différentielle à réservoir sol avec vidange continue de Marchandise (2007), initialisée par AMC (1, 2 ou 3)
-# 6 = Formulation de Marchandise (2007) initialisée spatialement par le SWI quotidien SIM2 (uniquement sur événement réel EVT/EVTS)
-RAINDEF         <- 4
-DS_VIDANGE      <- 0.15   # Coefficient de vidange continue du réservoir sol (en jour^-1, défaut 0.15)
-ALPHA_SWI       <- 1.0    # Facteur d'échelle appliqué au SWI pour l'initialisation du réservoir sol (défaut 1.0)
+# Paramètres physiques associés (utilisés uniquement par les fonctions concernées) :
+DS_VIDANGE      <- 0.15   # Coefficient de vidange continue du réservoir sol SCS_C (jour^-1, défaut 0.15)
+ALPHA_SWI       <- 1.0    # Facteur d'échelle appliqué au SWI SIM2 pour l'initialisation (défaut 1.0)
 
 
 ####################################################################################################################

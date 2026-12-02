@@ -403,13 +403,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         #-------------------------------------------------------------------------------------------------------------------------------------------        
       }
       
-      # Injection optionnelle du modèle de production / SWI quotidien SIM2 dans T2DFO1
-      swi_active <- exists("SWI", inherits = TRUE) && isTRUE(get("SWI", inherits = TRUE))
-      raindef_val <- if (exists("RAINDEF", inherits = TRUE) && !is.null(get("RAINDEF", inherits = TRUE)) && !is.na(get("RAINDEF", inherits = TRUE))) {
-        as.integer(get("RAINDEF", inherits = TRUE))
-      } else {
-        4L
-      }
+      # Resolution de la ou des fonctions de production (FPROD ou retro-compatibilite SWI/RAINDEF)
       ds_vidange_val <- if (exists("DS_VIDANGE", inherits = TRUE) && !is.null(get("DS_VIDANGE", inherits = TRUE)) && !is.na(get("DS_VIDANGE", inherits = TRUE))) {
         as.numeric(get("DS_VIDANGE", inherits = TRUE))
       } else {
@@ -421,40 +415,39 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         1.0
       }
 
-      if (raindef_val == 6L && !(Type %in% c("EVT", "EVTS"))) {
-        warning(paste0("[SWI] RAINDEF=6 (SWI) non autorisé sur pluie statistique/projet (", Type, " : ", Nom_Ent, "). Bascule automatique sur RAINDEF=5 (Marchandise AMC standard)."))
-        raindef_val <- 5L
+      fprod_list <- c2d_resolve_fprod(Type = Type)
+      swi_df_event <- NULL
+      if (any(vapply(fprod_list, function(x) isTRUE(x$use_swi), logical(1))) && (Type %in% c("EVT", "EVTS"))) {
+        digits_dt <- gsub("[^0-9]", "", name_split[5])
+        dt_local <- if (nchar(digits_dt) >= 12) {
+          as.POSIXct(substr(digits_dt, 1, 12), format = "%Y%m%d%H%M", tz = "Europe/Paris")
+        } else if (nchar(digits_dt) >= 8) {
+          as.POSIXct(paste0(substr(digits_dt, 1, 8), "0000"), format = "%Y%m%d%H%M", tz = "Europe/Paris")
+        } else {
+          as.POSIXct(NA)
+        }
+        if (is.na(dt_local)) {
+          warning(paste("[SWI] Impossible de parser la date de début d'événement depuis :", Nom_Ent, "-> repli AMC standard."))
+        } else {
+          swi_df_event <- fetch_sim2_swi_points(contour, dt_local)
+        }
       }
 
-      need_swi <- (raindef_val == 6L) || (raindef_val == 4L && swi_active)
-      if (need_swi) {
-        if (Type %in% c("EVT", "EVTS")) {
-          digits_dt <- gsub("[^0-9]", "", name_split[5])
-          dt_local <- if (nchar(digits_dt) >= 12) {
-            as.POSIXct(substr(digits_dt, 1, 12), format = "%Y%m%d%H%M", tz = "Europe/Paris")
-          } else if (nchar(digits_dt) >= 8) {
-            as.POSIXct(paste0(substr(digits_dt, 1, 8), "0000"), format = "%Y%m%d%H%M", tz = "Europe/Paris")
-          } else {
-            as.POSIXct(NA)
-          }
-          if (is.na(dt_local)) {
-            warning(paste("[SWI] Impossible de parser la date de début d'événement depuis :", Nom_Ent, "-> repli AMC standard."))
-            if (raindef_val == 6L) {
-              prepend_swi_header_rain_file(hyeto_name, swi_df = NULL, raindef_scs = 5L,
-                                           ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
-            }
-          } else {
-            swi_df <- fetch_sim2_swi_points(contour, dt_local)
-            prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df, raindef_scs = raindef_val,
-                                         ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
-          }
-        } else {
-          warning(paste0("[SWI] Option SWI=TRUE ignorée pour la pluie statistique/projet (", Type, " : ", Nom_Ent, "). Le paramètre AMC standard du .cas est conservé."))
+      hyeto_nom_base <- hyeto_nom
+      hyeto_name_base <- hyeto_name
+
+      for (fp_item in fprod_list) {
+        hyeto_nom <- paste0(tools::file_path_sans_ext(hyeto_nom_base), "_", fp_item$tag, ".txt")
+        hyeto_name <- file.path(dsnlayerC, hyeto_nom)
+        file.copy(hyeto_name_base, hyeto_name, overwrite = TRUE)
+
+        if (isTRUE(fp_item$use_swi) && !is.null(swi_df_event)) {
+          prepend_swi_header_rain_file(hyeto_name, swi_df = swi_df_event, raindef_scs = fp_item$raindef_scs,
+                                       ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
+        } else if (fp_item$raindef_scs %in% c(5L, 6L)) {
+          prepend_swi_header_rain_file(hyeto_name, swi_df = NULL, raindef_scs = 5L,
+                                       ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
         }
-      } else if (raindef_val == 5L) {
-        prepend_swi_header_rain_file(hyeto_name, swi_df = NULL, raindef_scs = 5L,
-                                     ds_vidange = ds_vidange_val, alpha_swi = alpha_swi_val)
-      }
       
       ###### 
       if (is.null(contour$PRINTPERIO)){contour$PRINTPERIO=5}
@@ -1007,6 +1000,9 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         }
         Etape4_ExportCas(dsnlayerC,cas_name,Lignes)
       }
+
+      } # Fin boucle fp_item sur fprod_list
+      if (file.exists(hyeto_name_base)) unlink(hyeto_name_base)
       
     }
   }
