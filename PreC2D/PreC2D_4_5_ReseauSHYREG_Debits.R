@@ -62,8 +62,8 @@ for (i_sect_deb in 1:dim(ZoneCEB_Buf)[1]){
   ReseauVect=st_read(nomReseauQ_thin_build)
   
   ################################################################################################################
-  # section du réseau shyreg dans les zones Cours eau C2D grossier
-  ReseauVect=st_cast(st_intersection(ReseauVect,ZoneCEB_Buf),"LINESTRING")
+  # section du réseau shyreg dans le secteur courant
+  ReseauVect=st_cast(st_intersection(ReseauVect,ZoneCEB_Buf[i_sect_deb, ]),"LINESTRING")
   ReseauVect$cat=1:dim(ReseauVect)[1]
   st_write(ReseauVect,file.path(dsnlayerTravail,paste0("ReseauVectcoupe.gpkg")), delete_layer=T, quiet=T)
   ################################################################################################################
@@ -75,9 +75,8 @@ for (i_sect_deb in 1:dim(ZoneCEB_Buf)[1]){
   st_write(Buff,file.path(dsnlayerTravail,paste0(nomReseauQ,"_Buff.gpkg")), delete_layer=T, quiet=T)
   
   ################################################################################################################
-  # Modification pour repositionnement des sources
-  # distBufS=distBufS+10
-  distBufS=distBufS+20
+  # Modification pour repositionnement des sources (variable locale pour ne pas cumuler entre secteurs)
+  distBufS_loc <- distBufS + 20
   
   ################################################################################################################
   
@@ -114,7 +113,7 @@ for (i_sect_deb in 1:dim(ZoneCEB_Buf)[1]){
     
     ###################################################################################################
     # récupération des dalles Lidar touchant des points sources
-    nb = st_intersects(Lidar, st_buffer(PointsC,distBufS))
+    nb = st_intersects(Lidar, st_buffer(PointsC,distBufS_loc))
     n_int = which(sapply(nb, length) > 0)
     LidarC = Lidar[n_int,]
     dirname(ZoneCEB$MNT[i_sect_deb])
@@ -122,8 +121,8 @@ for (i_sect_deb in 1:dim(ZoneCEB_Buf)[1]){
     
     vrtfile=Creat_VRT(dirname(ZoneCEB$MNT[i_sect_deb]),LidarC,dsnlayerTravail)
     
-    # zonedeb=st_union(st_intersection(st_buffer(Zone_ok_F,-5),st_buffer(PointsC,distBufS)))
-    zonedeb=st_union(st_intersection(ZoneCEB,st_buffer(PointsC,distBufS)))
+    # zonedeb=st_union(st_intersection(st_buffer(Zone_ok_F,-5),st_buffer(PointsC,distBufS_loc)))
+    zonedeb=st_union(st_intersection(ZoneCEB[i_sect_deb, ],st_buffer(PointsC,distBufS_loc)))
     # zonedeb=st_buffer(PointsC,distBufS)
     nomzonedeb=file.path(dirname(vrtfile),"zonedeb.gpkg")
     st_write(zonedeb,nomzonedeb, delete_layer=T, quiet=T)
