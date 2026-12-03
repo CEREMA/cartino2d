@@ -102,9 +102,11 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
     return(invisible(NULL))
   }
 
-  dir_compa <- file.path(dsnlayerC, "Comparaison_Scenarios")
-  dir_img   <- file.path(dir_compa, "jpg")
-  dir.create(dir_img, recursive = TRUE, showWarnings = FALSE)
+  dir_compa  <- file.path(dsnlayerC, "Comparaison_Scenarios")
+  dir_img    <- file.path(dir_compa, "jpg")
+  dir_plotly <- file.path(dir_compa, "plotly")
+  dir.create(dir_img,    recursive = TRUE, showWarnings = FALSE)
+  dir.create(dir_plotly, recursive = TRUE, showWarnings = FALSE)
 
   # 1. Charger SectControl_Select (correspondance ID -> NOM + geometries WGS84)
   sc_sf <- NULL
@@ -171,12 +173,14 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
                  "#a65628", "#f781bf", "#1b9e77", "#d95f02", "#7570b3")
   base_ltys <- c("dashed", "dotted", "dotdash", "longdash", "twodash", "solid")
 
-  # 3. Generation des graphiques JPG (style Obs_sim) + synthese CSV
+  # 3. Generation des graphiques JPG (style Obs_sim) + petits HTML Plotly (~20 Ko) + CSV
   synthese_list <- list()
-  img_map <- list()
+  img_map    <- list()
+  plotly_map <- list()
 
   for (ev in evts_u) {
-    img_map[[ev]] <- list()
+    img_map[[ev]]    <- list()
+    plotly_map[[ev]] <- list()
     df_ev <- all_df[all_df$EVENEMENT == ev, , drop = FALSE]
 
     for (sc_nom in sort(unique(df_ev$SECTION_NOM))) {
@@ -269,10 +273,45 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
 
       ggplot2::ggsave(filename = img_abs, plot = p, width = 11, height = 7, dpi = 130, bg = "white")
       img_map[[ev]][[sc_nom]] <- gsub("\\\\", "/", img_rel)
+
+      # Generer le petit HTML Plotly individuel (~10-30 Ko, Plotly.js via CDN)
+      pl_rel <- file.path("plotly", paste0(gsub("[^A-Za-z0-9_-]", "_", titre_fig), ".html"))
+      pl_abs <- file.path(dir_compa, pl_rel)
+      if (requireNamespace("jsonlite", quietly = TRUE)) {
+        traces_pl <- list()
+        for (lv in levels(df_plot$VARIANTE)) {
+          dlv <- df_plot[as.character(df_plot$VARIANTE) == lv, , drop = FALSE]
+          if (nrow(dlv) == 0) next
+          traces_pl[[length(traces_pl) + 1L]] <- list(
+            name  = lv,
+            x     = format(dlv$DATE, "%Y-%m-%d %H:%M:%S"),
+            y     = round(dlv$Q, 3),
+            color = unname(col_vals[lv]),
+            width = if (lv == "Observation") 3 else 1.8
+          )
+        }
+        pl_lines <- c(
+          '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"/>',
+          paste0('<title>', titre_fig, '</title>'),
+          '<script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>',
+          '<style>html,body,#chart{height:100%;margin:0;font-family:Arial,sans-serif;}</style></head><body>',
+          '<div id="chart"></div><script>',
+          paste0('const RAW=', jsonlite::toJSON(traces_pl, auto_unbox = TRUE), ';'),
+          'const traces=RAW.map(t=>({x:t.x,y:t.y,name:t.name,type:"scatter",mode:"lines",line:{color:t.color,width:t.width}}));',
+          paste0('Plotly.newPlot("chart",traces,{title:', jsonlite::toJSON(titre_fig, auto_unbox = TRUE), ',xaxis:{title:"Date"},yaxis:{title:"Q m3/s",rangemode:"tozero"},hovermode:"x unified"},{responsive:true});'),
+          '</script></body></html>'
+        )
+        writeLines(pl_lines, pl_abs, useBytes = TRUE)
+        plotly_map[[ev]][[sc_nom]] <- gsub("\\\\", "/", pl_rel)
+      }
+
       # Indexer aussi par ID si different de NOM
       sc_id_val <- unique(df_sub$SECTION_ID)[1]
       if (!is.na(sc_id_val) && sc_id_val != sc_nom) {
-        img_map[[ev]][[sc_id_val]] <- gsub("\\\\", "/", img_rel)
+        img_map[[ev]][[sc_id_val]]    <- gsub("\\\\", "/", img_rel)
+        if (!is.null(plotly_map[[ev]][[sc_nom]])) {
+          plotly_map[[ev]][[sc_id_val]] <- plotly_map[[ev]][[sc_nom]]
+        }
       }
     }
   }
@@ -350,6 +389,7 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
     paste0('const CONTOUR_GJ = ', contour_geojson, ';'),
     paste0('const SC_LIST = ', jsonlite::toJSON(sc_features, auto_unbox = TRUE), ';'),
     paste0('const IMG_MAP = ', jsonlite::toJSON(img_map, auto_unbox = TRUE), ';'),
+    paste0('const PLOTLY_MAP = ', jsonlite::toJSON(plotly_map, auto_unbox = TRUE), ';'),
     paste0('const EVTS = ', jsonlite::toJSON(evts_u, auto_unbox = FALSE), ';'),
     'const map = L.map("map", { doubleClickZoom: false }).setView(CENTER, 12);',
     'const ignPlan = L.tileLayer("https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}", { attribution: "IGN Plan v2", maxZoom: 19 }).addTo(map);',
@@ -363,21 +403,22 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
     'const sel = document.getElementById("evtSelect");',
     'EVTS.forEach(e => { const o = document.createElement("option"); o.value = e; o.textContent = e; sel.appendChild(o); });',
     'let scLayer = L.layerGroup().addTo(map);',
-    'function findImg(evt, sc) {',
-    '  const m = IMG_MAP[evt] || {};',
+    'function findInMap(mapObj, evt, sc) {',
+    '  const m = mapObj[evt] || {};',
     '  return m[sc.nom] || m[sc.id] || null;',
     '}',
     'function renderSC() {',
     '  scLayer.clearLayers();',
     '  const evt = sel.value;',
     '  SC_LIST.forEach(sc => {',
-    '    const img = findImg(evt, sc);',
+    '    const img = findInMap(IMG_MAP, evt, sc);',
+    '    const pl  = findInMap(PLOTLY_MAP, evt, sc);',
     '    const line = L.polyline(sc.coords, { color: img ? "#dc2626" : "#6b7280", weight: 5 }).addTo(scLayer);',
     '    const html = img',
-    '      ? `<div class="sc-tooltip"><b>${sc.nom}</b><br/><small>Double-clic pour ouvrir en grand</small><img src="${img}"/></div>`',
+    '      ? `<div class="sc-tooltip"><b>${sc.nom}</b><br/><small>Double-clic pour ouvrir le Plotly interactif</small><img src="${img}"/></div>`',
     '      : `<div><b>${sc.nom}</b><br/>Aucun graphique pour cet événement</div>`;',
     '    line.bindTooltip(html, { sticky: true, direction: "auto", opacity: 0.97 });',
-    '    if (img) line.on("dblclick", () => window.open(img, "_blank"));',
+    '    if (pl || img) line.on("dblclick", () => window.open(pl || img, "_blank"));',
     '  });',
     '}',
     'sel.addEventListener("change", renderSC);',
@@ -386,91 +427,13 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
   )
   writeLines(html_lines, html_path, useBytes = TRUE)
 
-  # 5. Page interactive Plotly (zoom, survol valeurs exactes, clic legende on/off)
-  plotly_path <- file.path(dir_compa, "Comparaison_Scenarios_Plotly.html")
-  plotly_data <- list()
-  for (ev in evts_u) {
-    plotly_data[[ev]] <- list()
-    df_ev <- all_df[all_df$EVENEMENT == ev, , drop = FALSE]
-    for (sc_nom in sort(unique(df_ev$SECTION_NOM))) {
-      df_sub <- df_ev[df_ev$SECTION_NOM == sc_nom, , drop = FALSE]
-      f_var_map <- unique(df_sub[, c("FICHIER", "VARIANTE"), drop = FALSE])
-      if (any(duplicated(f_var_map$VARIANTE))) {
-        f_var_map$VARIANTE <- make.unique(f_var_map$VARIANTE, sep = "_")
-        df_sub$VARIANTE <- f_var_map$VARIANTE[match(df_sub$FICHIER, f_var_map$FICHIER)]
-      }
-      traces <- list()
-      for (v in sort(unique(df_sub$VARIANTE))) {
-        dv <- df_sub[df_sub$VARIANTE == v, , drop = FALSE]
-        dv <- dv[order(dv$DATE), , drop = FALSE]
-        traces[[length(traces) + 1L]] <- list(
-          name = v,
-          x    = format(dv$DATE, "%Y-%m-%d %H:%M:%S"),
-          y    = round(dv$Q, 3)
-        )
-      }
-      plotly_data[[ev]][[sc_nom]] <- traces
-    }
-  }
-
-  plotly_html <- c(
-    '<!DOCTYPE html>',
-    '<html lang="fr"><head><meta charset="utf-8"/>',
-    paste0('<title>Comparaison Plotly — ', nom_secteur, '</title>'),
-    '<script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>',
-    '<style>',
-    '  body { margin: 0; font-family: Arial, sans-serif; display: flex; flex-direction: column; height: 100vh; }',
-    '  .bar { padding: 10px 16px; background: #f3f4f6; border-bottom: 1px solid #d1d5db; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }',
-    '  .bar select { padding: 5px 8px; font-size: 14px; }',
-    '  #chart { flex: 1; width: 100%; }',
-    '</style></head><body>',
-    '<div class="bar">',
-    paste0('  <strong>', nom_secteur, '</strong>'),
-    '  <label>Événement : <select id="selEvt"></select></label>',
-    '  <label>Section : <select id="selSec"></select></label>',
-    '  <small style="color:#555">Cliquer sur la légende pour masquer/afficher une courbe | Zoomer à la souris</small>',
-    '</div>',
-    '<div id="chart"></div>',
-    '<script>',
-    paste0('const DATA = ', jsonlite::toJSON(plotly_data, auto_unbox = TRUE), ';'),
-    paste0('const SECTEUR = ', jsonlite::toJSON(nom_secteur, auto_unbox = TRUE), ';'),
-    'const selEvt = document.getElementById("selEvt");',
-    'const selSec = document.getElementById("selSec");',
-    'Object.keys(DATA).forEach(e => { const o = document.createElement("option"); o.value = e; o.textContent = e; selEvt.appendChild(o); });',
-    'function fillSections() {',
-    '  const cur = selSec.value;',
-    '  selSec.innerHTML = "";',
-    '  const secs = Object.keys(DATA[selEvt.value] || {});',
-    '  secs.forEach(s => { const o = document.createElement("option"); o.value = s; o.textContent = s; selSec.appendChild(o); });',
-    '  if (secs.includes(cur)) selSec.value = cur;',
-    '  draw();',
-    '}',
-    'function draw() {',
-    '  const ev = selEvt.value, sc = selSec.value;',
-    '  const raw = (DATA[ev] && DATA[ev][sc]) ? DATA[ev][sc] : [];',
-    '  const traces = raw.map(t => ({ x: t.x, y: t.y, name: t.name, type: "scatter", mode: "lines", line: { width: t.name === "Observation" ? 3 : 1.8 } }));',
-    '  Plotly.newPlot("chart", traces, {',
-    '    title: sc + "_" + SECTEUR + "_" + ev,',
-    '    xaxis: { title: "Date" },',
-    '    yaxis: { title: "Q m3/s", rangemode: "tozero" },',
-    '    hovermode: "x unified",',
-    '    legend: { orientation: "v", x: 1.01, y: 1 }',
-    '  }, { responsive: true });',
-    '}',
-    'selEvt.addEventListener("change", fillSections);',
-    'selSec.addEventListener("change", draw);',
-    'fillSections();',
-    '</script></body></html>'
-  )
-  writeLines(plotly_html, plotly_path, useBytes = TRUE)
-
-  # 6. GeoPackage + Projet QGIS pret a l'emploi (infobulle HTML au survol + contour + MNT)
+  # 5. GeoPackage + Projet QGIS pret a l'emploi (survol JPG + action ouverture Plotly)
   gpkg_qgis <- file.path(dir_compa, "Comparaison_Scenarios.gpkg")
   qgs_path  <- file.path(dir_compa, "Comparaison_Scenarios.qgs")
   if (!is.null(sc_sf) && nrow(sc_sf) > 0) {
     sc_out <- sc_sf
-    # Construire le chemin relatif vers chaque JPG et le HTML d'infobulle QGIS
     img_first <- character(nrow(sc_out))
+    pl_first  <- character(nrow(sc_out))
     tip_html  <- character(nrow(sc_out))
     for (k in seq_len(nrow(sc_out))) {
       sn <- sc_out$NOM[k]
@@ -479,16 +442,22 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
       for (ev in evts_u) {
         im <- img_map[[ev]][[sn]]
         if (is.null(im)) im <- img_map[[ev]][[si]]
+        pl <- plotly_map[[ev]][[sn]]
+        if (is.null(pl)) pl <- plotly_map[[ev]][[si]]
         if (!is.null(im)) {
           abs_im <- normalizePath(file.path(dir_compa, im), winslash = "/", mustWork = FALSE)
           imgs_k <- c(imgs_k, paste0("<b>", ev, "</b><br/><img src='file:///", abs_im, "' width='480'/><br/>"))
           if (!nzchar(img_first[k])) img_first[k] <- abs_im
         }
+        if (!is.null(pl) && !nzchar(pl_first[k])) {
+          pl_first[k] <- normalizePath(file.path(dir_compa, pl), winslash = "/", mustWork = FALSE)
+        }
       }
       tip_html[k] <- if (length(imgs_k) > 0) paste0("<h3>", sn, "</h3>", paste(imgs_k, collapse = "")) else paste0("<h3>", sn, "</h3>Aucun graphique")
     }
-    sc_out$IMG_JPG  <- img_first
-    sc_out$HTML_TIP <- tip_html
+    sc_out$IMG_JPG     <- img_first
+    sc_out$PLOTLY_HTML <- pl_first
+    sc_out$HTML_TIP    <- tip_html
     if (file.exists(gpkg_qgis)) unlink(gpkg_qgis)
     sf::st_write(sc_out, dsn = gpkg_qgis, layer = "sections_controle", delete_layer = TRUE, quiet = TRUE)
     if (!is.null(path_cont) && file.exists(path_cont)) {
@@ -535,7 +504,10 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
       '      <provider encoding="UTF-8">ogr</provider>',
       '      <mapTip enabled="1">[% "HTML_TIP" %]</mapTip>',
       '      <actions>',
-      '        <actionsetting type="5" name="Ouvrir le graphique JPG" shortTitle="Graphique" capture="0" action="[% &quot;IMG_JPG&quot; %]" isEnabledOnlyWhenEditable="0">',
+      '        <actionsetting type="5" name="Ouvrir le graphique Plotly interactif" shortTitle="Plotly" capture="0" action="[% &quot;PLOTLY_HTML&quot; %]" isEnabledOnlyWhenEditable="0">',
+      '          <actionScope id="Canvas"/><actionScope id="Feature"/>',
+      '        </actionsetting>',
+      '        <actionsetting type="5" name="Ouvrir le graphique JPG" shortTitle="JPG" capture="0" action="[% &quot;IMG_JPG&quot; %]" isEnabledOnlyWhenEditable="0">',
       '          <actionScope id="Canvas"/><actionScope id="Feature"/>',
       '        </actionsetting>',
       '      </actions>',
@@ -555,7 +527,7 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
 
   message("[COMPA] Terminé : ", length(evts_u), " événement(s), ", length(secs_u), " section(s)")
   message("  -> Carte Leaflet : ", html_path)
-  message("  -> Plotly        : ", plotly_path)
+  message("  -> Plotly (~20Ko): ", dir_plotly)
   if (file.exists(qgs_path)) message("  -> Projet QGIS   : ", qgs_path)
-  invisible(list(dir = dir_compa, html = html_path, plotly = plotly_path, qgs = qgs_path, img_map = img_map))
+  invisible(list(dir = dir_compa, html = html_path, plotly_dir = dir_plotly, qgs = qgs_path, img_map = img_map))
 }
