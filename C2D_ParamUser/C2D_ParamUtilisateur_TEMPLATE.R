@@ -55,6 +55,11 @@ SensCalcul      <- -1
 # FALSE = Lance automatiquement tous les scénarios dont le .res n'existe pas encore (comportement standard)
 mode_scenario_manuel <- FALSE
 
+# Mode comparaison légère des scénarios / fonctions de production à l'Étape 6 :
+# TRUE  = Génère des PNG ggplot2 comparatifs par (événement x section) + carte HTML Leaflet légère (survol = aperçu, double-clic = grand format)
+# FALSE = Post-traitement HTML individuel standard de l'Étape 6
+comparaison_scenarios <- FALSE
+
 # Méthode de calcul des débits aux sections de contrôle :
 # TRUE = Nouvelle méthode de calcul vectorisée et robuste (recommandée)
 # FALSE = Ancienne méthode séquentielle

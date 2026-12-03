@@ -7,7 +7,11 @@ Etape6_fn <- function(){
   tryCatch({          if (ETAPE[6] == 1)
   {
     # plot_sc()
-    plot_sc_obs_oh()
+    if (exists("comparaison_scenarios", inherits = TRUE) && isTRUE(get("comparaison_scenarios", inherits = TRUE))) {
+      c2d_comparaison_scenarios(dsnlayer, dsnlayerC, contour)
+    } else {
+      plot_sc_obs_oh()
+    }
     file.remove(file.path(file.path(dsnlayerC, "ASC"), list.files(file.path(
       dsnlayerC, "ASC"
     ))))
@@ -35,7 +39,11 @@ Etape6_fn_parallel <- function(){
   if (ETAPE[6] == 1)
   {
     # plot_sc()
-    plot_sc_obs_oh()
+    if (exists("comparaison_scenarios", inherits = TRUE) && isTRUE(get("comparaison_scenarios", inherits = TRUE))) {
+      c2d_comparaison_scenarios(dsnlayer, dsnlayerC, contour)
+    } else {
+      plot_sc_obs_oh()
+    }
     # file.remove(file.path(file.path(dsnlayerC, "ASC"), list.files(file.path(
     #   dsnlayerC, "ASC"
     # ))))

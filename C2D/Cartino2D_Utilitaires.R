@@ -517,9 +517,10 @@ plot_sc_obs_oh <- function() {
       past_ts <- 1.0
     }
     
-    idx_interest <- grep("ITERATION|FLUX BOUNDARY|CULVERT|RUNOFF_SCS_CN|VOLUME IN THE DOMAIN|ADDITIONAL VOLUME", lines, useBytes = TRUE)
+    idx_interest <- grep("ITERATION|FLUX BOUNDARY|CULVERT|RUNOFF_SCS_CN|RUNOFF_GREENAMPT|VOLUME IN THE DOMAIN|ADDITIONAL VOLUME", lines, useBytes = TRUE)
     if (length(idx_interest) == 0) return(NULL)
     ls <- lines[idx_interest]
+    ls <- sub("RUNOFF_GREENAMPT: ACCUMULATED RAINFALL:", "RUNOFF_SCS_CN : ACCUMULATED RAINFALL :", ls, fixed = TRUE)
     
     clean_numeric <- function(txt) {
       txt <- gsub("[*]", "", txt)
@@ -607,7 +608,10 @@ plot_sc_obs_oh <- function() {
   # 1. Scénarios issus des SC.txt
   for (f_sc in sc_list) {
     rac <- sub("SC\\.txt$", "", f_sc)
-    out_matches <- list_sortie[grep(create_regex_safe(rac), list_sortie)]
+    out_matches <- list_sortie[grep(paste0("^", create_regex_safe(rac), "(_s|_SHYS|_spPN|_spPB)?\\.cas_"), list_sortie)]
+    if (length(out_matches) == 0) {
+      out_matches <- list_sortie[grep(create_regex_safe(rac), list_sortie)]
+    }
     all_cases[[rac]] <- list(f_sc = f_sc, f_outs = out_matches)
   }
   

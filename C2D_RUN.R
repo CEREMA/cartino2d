@@ -204,6 +204,7 @@ if (length(nchoix)>0){
     GA_THETAI            <- 0.20
     GA_THETAS            <- 0.40
     mode_scenario_manuel <- FALSE
+    comparaison_scenarios <- FALSE
 
     source(file.path(chem_routine,"C2D_ParamUser",listSect), encoding="utf-8")
     if (file.exists(SecteurGRASS_)==F){dir.create(dirname(dirname(SecteurGRASS_)))}
