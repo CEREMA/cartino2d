@@ -352,10 +352,10 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
     paste0('const IMG_MAP = ', jsonlite::toJSON(img_map, auto_unbox = TRUE), ';'),
     paste0('const EVTS = ', jsonlite::toJSON(evts_u, auto_unbox = FALSE), ';'),
     'const map = L.map("map", { doubleClickZoom: false }).setView(CENTER, 12);',
-    'const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "OSM" }).addTo(map);',
-    'const topo = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", { attribution: "OpenTopoMap (Relief)" });',
-    'const ignOrtho = L.tileLayer("https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}", { attribution: "IGN Ortho" });',
-    'L.control.layers({ "OpenStreetMap": osm, "Relief (OpenTopoMap)": topo, "Ortho IGN": ignOrtho }, null, { position: "topleft" }).addTo(map);',
+    'const ignPlan = L.tileLayer("https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&FORMAT=image/png&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}", { attribution: "IGN Plan v2", maxZoom: 19 }).addTo(map);',
+    'const ignOrtho = L.tileLayer("https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}", { attribution: "IGN Ortho", maxZoom: 19 });',
+    'const carto = L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", { attribution: "CARTO", maxZoom: 19 });',
+    'L.control.layers({ "Plan IGN v2": ignPlan, "Ortho IGN": ignOrtho, "CARTO Voyager": carto }, null, { position: "topleft" }).addTo(map);',
     'if (CONTOUR_GJ) {',
     '  const cl = L.geoJSON(CONTOUR_GJ, { style: { color: "#1d4ed8", weight: 2, fillOpacity: 0.06 } }).addTo(map);',
     '  map.fitBounds(cl.getBounds());',
@@ -386,7 +386,176 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
   )
   writeLines(html_lines, html_path, useBytes = TRUE)
 
-  message("[COMPA] Terminé : ", length(evts_u), " événement(s), ", length(secs_u),
-          " section(s) -> ", html_path)
-  invisible(list(dir = dir_compa, html = html_path, img_map = img_map))
+  # 5. Page interactive Plotly (zoom, survol valeurs exactes, clic legende on/off)
+  plotly_path <- file.path(dir_compa, "Comparaison_Scenarios_Plotly.html")
+  plotly_data <- list()
+  for (ev in evts_u) {
+    plotly_data[[ev]] <- list()
+    df_ev <- all_df[all_df$EVENEMENT == ev, , drop = FALSE]
+    for (sc_nom in sort(unique(df_ev$SECTION_NOM))) {
+      df_sub <- df_ev[df_ev$SECTION_NOM == sc_nom, , drop = FALSE]
+      f_var_map <- unique(df_sub[, c("FICHIER", "VARIANTE"), drop = FALSE])
+      if (any(duplicated(f_var_map$VARIANTE))) {
+        f_var_map$VARIANTE <- make.unique(f_var_map$VARIANTE, sep = "_")
+        df_sub$VARIANTE <- f_var_map$VARIANTE[match(df_sub$FICHIER, f_var_map$FICHIER)]
+      }
+      traces <- list()
+      for (v in sort(unique(df_sub$VARIANTE))) {
+        dv <- df_sub[df_sub$VARIANTE == v, , drop = FALSE]
+        dv <- dv[order(dv$DATE), , drop = FALSE]
+        traces[[length(traces) + 1L]] <- list(
+          name = v,
+          x    = format(dv$DATE, "%Y-%m-%d %H:%M:%S"),
+          y    = round(dv$Q, 3)
+        )
+      }
+      plotly_data[[ev]][[sc_nom]] <- traces
+    }
+  }
+
+  plotly_html <- c(
+    '<!DOCTYPE html>',
+    '<html lang="fr"><head><meta charset="utf-8"/>',
+    paste0('<title>Comparaison Plotly — ', nom_secteur, '</title>'),
+    '<script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>',
+    '<style>',
+    '  body { margin: 0; font-family: Arial, sans-serif; display: flex; flex-direction: column; height: 100vh; }',
+    '  .bar { padding: 10px 16px; background: #f3f4f6; border-bottom: 1px solid #d1d5db; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }',
+    '  .bar select { padding: 5px 8px; font-size: 14px; }',
+    '  #chart { flex: 1; width: 100%; }',
+    '</style></head><body>',
+    '<div class="bar">',
+    paste0('  <strong>', nom_secteur, '</strong>'),
+    '  <label>Événement : <select id="selEvt"></select></label>',
+    '  <label>Section : <select id="selSec"></select></label>',
+    '  <small style="color:#555">Cliquer sur la légende pour masquer/afficher une courbe | Zoomer à la souris</small>',
+    '</div>',
+    '<div id="chart"></div>',
+    '<script>',
+    paste0('const DATA = ', jsonlite::toJSON(plotly_data, auto_unbox = TRUE), ';'),
+    paste0('const SECTEUR = ', jsonlite::toJSON(nom_secteur, auto_unbox = TRUE), ';'),
+    'const selEvt = document.getElementById("selEvt");',
+    'const selSec = document.getElementById("selSec");',
+    'Object.keys(DATA).forEach(e => { const o = document.createElement("option"); o.value = e; o.textContent = e; selEvt.appendChild(o); });',
+    'function fillSections() {',
+    '  const cur = selSec.value;',
+    '  selSec.innerHTML = "";',
+    '  const secs = Object.keys(DATA[selEvt.value] || {});',
+    '  secs.forEach(s => { const o = document.createElement("option"); o.value = s; o.textContent = s; selSec.appendChild(o); });',
+    '  if (secs.includes(cur)) selSec.value = cur;',
+    '  draw();',
+    '}',
+    'function draw() {',
+    '  const ev = selEvt.value, sc = selSec.value;',
+    '  const raw = (DATA[ev] && DATA[ev][sc]) ? DATA[ev][sc] : [];',
+    '  const traces = raw.map(t => ({ x: t.x, y: t.y, name: t.name, type: "scatter", mode: "lines", line: { width: t.name === "Observation" ? 3 : 1.8 } }));',
+    '  Plotly.newPlot("chart", traces, {',
+    '    title: sc + "_" + SECTEUR + "_" + ev,',
+    '    xaxis: { title: "Date" },',
+    '    yaxis: { title: "Q m3/s", rangemode: "tozero" },',
+    '    hovermode: "x unified",',
+    '    legend: { orientation: "v", x: 1.01, y: 1 }',
+    '  }, { responsive: true });',
+    '}',
+    'selEvt.addEventListener("change", fillSections);',
+    'selSec.addEventListener("change", draw);',
+    'fillSections();',
+    '</script></body></html>'
+  )
+  writeLines(plotly_html, plotly_path, useBytes = TRUE)
+
+  # 6. GeoPackage + Projet QGIS pret a l'emploi (infobulle HTML au survol + contour + MNT)
+  gpkg_qgis <- file.path(dir_compa, "Comparaison_Scenarios.gpkg")
+  qgs_path  <- file.path(dir_compa, "Comparaison_Scenarios.qgs")
+  if (!is.null(sc_sf) && nrow(sc_sf) > 0) {
+    sc_out <- sc_sf
+    # Construire le chemin relatif vers chaque JPG et le HTML d'infobulle QGIS
+    img_first <- character(nrow(sc_out))
+    tip_html  <- character(nrow(sc_out))
+    for (k in seq_len(nrow(sc_out))) {
+      sn <- sc_out$NOM[k]
+      si <- sc_out$ID[k]
+      imgs_k <- character(0)
+      for (ev in evts_u) {
+        im <- img_map[[ev]][[sn]]
+        if (is.null(im)) im <- img_map[[ev]][[si]]
+        if (!is.null(im)) {
+          abs_im <- normalizePath(file.path(dir_compa, im), winslash = "/", mustWork = FALSE)
+          imgs_k <- c(imgs_k, paste0("<b>", ev, "</b><br/><img src='file:///", abs_im, "' width='480'/><br/>"))
+          if (!nzchar(img_first[k])) img_first[k] <- abs_im
+        }
+      }
+      tip_html[k] <- if (length(imgs_k) > 0) paste0("<h3>", sn, "</h3>", paste(imgs_k, collapse = "")) else paste0("<h3>", sn, "</h3>Aucun graphique")
+    }
+    sc_out$IMG_JPG  <- img_first
+    sc_out$HTML_TIP <- tip_html
+    if (file.exists(gpkg_qgis)) unlink(gpkg_qgis)
+    sf::st_write(sc_out, dsn = gpkg_qgis, layer = "sections_controle", delete_layer = TRUE, quiet = TRUE)
+    if (!is.null(path_cont) && file.exists(path_cont)) {
+      cont_orig <- tryCatch(sf::st_read(path_cont, quiet = TRUE), error = function(e) NULL)
+      if (!is.null(cont_orig)) {
+        sf::st_write(cont_orig, dsn = gpkg_qgis, layer = "contour_secteur", append = TRUE, delete_layer = TRUE, quiet = TRUE)
+      }
+    }
+
+    # Chercher un MNT local a afficher en fond dans QGIS
+    mnt_cands <- list.files(dsnlayerC, pattern = "MNT.*\\.(tif|asc)$", full.names = TRUE, ignore.case = TRUE)
+    mnt_file <- if (length(mnt_cands) > 0) normalizePath(mnt_cands[1], winslash = "/", mustWork = FALSE) else ""
+    epsg_code <- tryCatch(sf::st_crs(sc_out)$epsg, error = function(e) 2154)
+    if (is.null(epsg_code) || is.na(epsg_code)) epsg_code <- 2154
+
+    mnt_tree <- if (nzchar(mnt_file)) {
+      paste0('    <layer-tree-layer id="mnt_layer" name="MNT" checked="Qt::Checked" source="', mnt_file, '" providerKey="gdal"/>')
+    } else ""
+    mnt_xml <- if (nzchar(mnt_file)) {
+      paste0(
+        '    <maplayer type="raster" autoRefreshEnabled="0">\n',
+        '      <id>mnt_layer</id>\n',
+        '      <datasource>', mnt_file, '</datasource>\n',
+        '      <layername>MNT</layername>\n',
+        '      <provider>gdal</provider>\n',
+        '    </maplayer>'
+      )
+    } else ""
+
+    qgs_lines <- c(
+      '<!DOCTYPE qgis PUBLIC "http://mrcc.com/qgis.dtd" "SYSTEM">',
+      '<qgis version="3.34.0" projectname="Comparaison_Scenarios">',
+      paste0('  <projectCrs><spatialrefsys><authid>EPSG:', epsg_code, '</authid></spatialrefsys></projectCrs>'),
+      '  <layer-tree-group>',
+      '    <layer-tree-layer id="sc_layer" name="Sections de controle" checked="Qt::Checked" source="./Comparaison_Scenarios.gpkg|layername=sections_controle" providerKey="ogr"/>',
+      '    <layer-tree-layer id="cont_layer" name="Contour secteur" checked="Qt::Checked" source="./Comparaison_Scenarios.gpkg|layername=contour_secteur" providerKey="ogr"/>',
+      mnt_tree,
+      '  </layer-tree-group>',
+      '  <projectlayers>',
+      '    <maplayer type="vector" geometry="Line" autoRefreshEnabled="0">',
+      '      <id>sc_layer</id>',
+      '      <datasource>./Comparaison_Scenarios.gpkg|layername=sections_controle</datasource>',
+      '      <layername>Sections de controle</layername>',
+      '      <provider encoding="UTF-8">ogr</provider>',
+      '      <mapTip enabled="1">[% "HTML_TIP" %]</mapTip>',
+      '      <actions>',
+      '        <actionsetting type="5" name="Ouvrir le graphique JPG" shortTitle="Graphique" capture="0" action="[% &quot;IMG_JPG&quot; %]" isEnabledOnlyWhenEditable="0">',
+      '          <actionScope id="Canvas"/><actionScope id="Feature"/>',
+      '        </actionsetting>',
+      '      </actions>',
+      '    </maplayer>',
+      '    <maplayer type="vector" geometry="Polygon" autoRefreshEnabled="0">',
+      '      <id>cont_layer</id>',
+      '      <datasource>./Comparaison_Scenarios.gpkg|layername=contour_secteur</datasource>',
+      '      <layername>Contour secteur</layername>',
+      '      <provider encoding="UTF-8">ogr</provider>',
+      '    </maplayer>',
+      mnt_xml,
+      '  </projectlayers>',
+      '</qgis>'
+    )
+    writeLines(qgs_lines, qgs_path, useBytes = TRUE)
+  }
+
+  message("[COMPA] Terminé : ", length(evts_u), " événement(s), ", length(secs_u), " section(s)")
+  message("  -> Carte Leaflet : ", html_path)
+  message("  -> Plotly        : ", plotly_path)
+  if (file.exists(qgs_path)) message("  -> Projet QGIS   : ", qgs_path)
+  invisible(list(dir = dir_compa, html = html_path, plotly = plotly_path, qgs = qgs_path, img_map = img_map))
 }
