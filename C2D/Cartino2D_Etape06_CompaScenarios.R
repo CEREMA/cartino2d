@@ -37,27 +37,37 @@ c2d_parse_sc_meta <- function(fname, nom_secteur) {
     evt_code <- sub(paste0("^", gsub("([\\W])", "\\\\\\1", nom_secteur, perl = TRUE), "_?"), "", evt_code)
   }
 
-  # 2) Tag FPROD + AMC pour la legende
+  # 2) Tag FPROD + AMC + source pluie pour la legende
   tag_pat <- "_(SCSCSWI[0-9]*|SCSSWI[0-9]*|SCSC|SCS|GAPONDSWI[0-9]*|GAPOND|GASWI[0-9]*|GA)$"
   m_tag <- regmatches(base, regexpr(tag_pat, base, perl = TRUE))
-  tag <- if (length(m_tag) == 1 && nzchar(m_tag)) sub("^_", "", m_tag) else "SCS"
+  has_tag <- length(m_tag) == 1 && nzchar(m_tag)
+  tag <- if (has_tag) sub("^_", "", m_tag) else "STD"
 
   m_amc <- regmatches(base, regexpr("_AMC[1-3]", base, ignore.case = TRUE))
   amc_txt <- if (length(m_amc) == 1 && nzchar(m_amc)) toupper(sub("^_", "", m_amc)) else ""
 
-  # Source pluie courte si presente (ex: EDFADAPT_5min, COMPEH15min, ANTLPJ1)
-  variante <- if (tag %in% c("SCS", "SCSC") && nzchar(amc_txt)) {
-    paste0(amc_txt, "_", tag)
-  } else {
-    tag
+  # Source pluie courte si presente (ex: EDFADAPT_5min, COMPEH15min, ANTLPJ1-60-15_15min)
+  base_notag <- sub(tag_pat, "", base, perl = TRUE)
+  src_pluie <- ""
+  m_src <- regmatches(base_notag, regexpr("_Evt_(.+?)(?:_J[0-9]+_|$)", base_notag, perl = TRUE))
+  if (length(m_src) == 1 && nzchar(m_src)) {
+    src_pluie <- sub("^_Evt_", "", m_src)
+    src_pluie <- sub("_J[0-9]+_$", "", src_pluie)
   }
 
+  parts_v <- character(0)
+  if (tag %in% c("SCS", "SCSC", "STD") && nzchar(amc_txt)) parts_v <- c(parts_v, amc_txt)
+  if (nzchar(src_pluie)) parts_v <- c(parts_v, src_pluie)
+  parts_v <- c(parts_v, tag)
+  variante <- paste(parts_v, collapse = "_")
+
   list(
-    date_deb = date_deb,
-    evt_code = evt_code,
-    variante = variante,
-    amc      = amc_txt,
-    fprod    = tag
+    date_deb  = date_deb,
+    evt_code  = evt_code,
+    variante  = variante,
+    amc       = amc_txt,
+    fprod     = tag,
+    src_pluie = src_pluie
   )
 }
 
@@ -130,13 +140,14 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
     }
 
     records[[length(records) + 1L]] <- data.frame(
-      EVENEMENT = meta$evt_code,
-      VARIANTE  = meta$variante,
+      FICHIER     = basename(f),
+      EVENEMENT   = meta$evt_code,
+      VARIANTE    = meta$variante,
       SECTION_ID  = tab$nom,
       SECTION_NOM = sec_nom,
-      DATE      = tab$DATE,
-      TIME_H    = tab$Time / 3600,
-      Q         = tab$Q,
+      DATE        = tab$DATE,
+      TIME_H      = tab$Time / 3600,
+      Q           = tab$Q,
       stringsAsFactors = FALSE
     )
   }
@@ -172,6 +183,13 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
       df_sub <- df_ev[df_ev$SECTION_NOM == sc_nom, , drop = FALSE]
       if (nrow(df_sub) == 0) next
 
+      # Dedupliquer proprement si deux fichiers distincts avaient la meme etiquette VARIANTE
+      f_var_map <- unique(df_sub[, c("FICHIER", "VARIANTE"), drop = FALSE])
+      if (any(duplicated(f_var_map$VARIANTE))) {
+        f_var_map$VARIANTE <- make.unique(f_var_map$VARIANTE, sep = "_")
+        df_sub$VARIANTE <- f_var_map$VARIANTE[match(df_sub$FICHIER, f_var_map$FICHIER)]
+      }
+
       # Synthese Qmax / Tpic par variante
       vars_u <- sort(unique(df_sub$VARIANTE))
       for (v in vars_u) {
@@ -197,7 +215,7 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
             q_obs <- abs(suppressWarnings(as.numeric(ob[[2]])))
             ok_o <- !is.na(d_obs) & is.finite(q_obs) & d_obs >= min(df_sub$DATE) & d_obs <= max(df_sub$DATE)
             if (any(ok_o)) {
-              df_obs <- data.frame(DATE = d_obs[ok_o], Q = q_obs[ok_o], VARIANTE = "Observation", stringsAsFactors = FALSE)
+              df_obs <- data.frame(FICHIER = "Observation", DATE = d_obs[ok_o], Q = q_obs[ok_o], VARIANTE = "Observation", stringsAsFactors = FALSE)
             }
           }
         }
@@ -213,7 +231,7 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
       lty_vals <- stats::setNames(base_ltys[((seq_along(vars_u) - 1L) %% length(base_ltys)) + 1L], vars_u)
       lwd_vals <- stats::setNames(rep(0.85, length(vars_u)), vars_u)
 
-      df_plot <- df_sub[, c("DATE", "Q", "VARIANTE")]
+      df_plot <- df_sub[, c("FICHIER", "DATE", "Q", "VARIANTE")]
       if (!is.null(df_obs)) {
         df_plot <- rbind(df_obs, df_plot)
         col_vals <- c("Observation" = "blue", col_vals)
@@ -223,8 +241,9 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
       } else {
         df_plot$VARIANTE <- factor(df_plot$VARIANTE, levels = vars_u)
       }
+      df_plot <- df_plot[order(df_plot$FICHIER, df_plot$DATE), , drop = FALSE]
 
-      p <- ggplot2::ggplot(df_plot, ggplot2::aes(x = DATE, y = Q, color = VARIANTE, linetype = VARIANTE, linewidth = VARIANTE)) +
+      p <- ggplot2::ggplot(df_plot, ggplot2::aes(x = DATE, y = Q, group = FICHIER, color = VARIANTE, linetype = VARIANTE, linewidth = VARIANTE)) +
         ggplot2::geom_line() +
         ggplot2::scale_color_manual(values = col_vals) +
         ggplot2::scale_linetype_manual(values = lty_vals) +
