@@ -207,8 +207,11 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
     }
 
     res_ofb <- tryCatch({
-      message("[COMPA][OBS] Telechargement OFB pour ", cd_st, " (", format(date_min, "%Y-%m-%d"), " -> ", format(date_max + 2 * 86400, "%Y-%m-%d"), ")")
-      out <- FILINO_LitOFB(cd_st, c(date_min, date_max + 2 * 86400), 3600 * 24, NULL)
+      # Eviter 00:00:00 pile (bug ymd_hms dans FILINO_LitOFB : bugdedatemettre00:00:01)
+      d1_ofb <- date_min + 61
+      d2_ofb <- date_max + 2 * 86400 + 61
+      message("[COMPA][OBS] Telechargement OFB pour ", cd_st, " (", format(d1_ofb, "%Y-%m-%d %H:%M:%S"), " -> ", format(d2_ofb, "%Y-%m-%d %H:%M:%S"), ")")
+      out <- FILINO_LitOFB(cd_st, c(d1_ofb, d2_ofb), 3600 * 24, NULL)
       if (length(out) >= 2 && is.data.frame(out[[2]]) && nrow(out[[2]]) > 0 && "debit_m3_s" %in% names(out[[2]])) {
         hd <- out[[2]]
         d_raw <- as.POSIXct(hd$dtmesure, tz = "UTC")
