@@ -163,10 +163,88 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
   evts_u <- sort(unique(all_df$EVENEMENT))
   secs_u <- sort(unique(all_df$SECTION_NOM))
 
-  # Dossier d'observations optionnel (_SectionsControles/<NOMPOST>)
+  # Dossier d'observations optionnel (_SectionsControles/<NOMPOST>) + dossier SectCont
   nompost <- if (!is.null(contour) && "NOMPOST" %in% names(contour)) as.character(contour$NOMPOST[1]) else basename(dirname(dsnlayerC))
   dsnscobs <- file.path(dsnlayer, "_SectionsControles", nompost)
-  sc_list_obs <- if (dir.exists(dsnscobs)) list.files(dsnscobs, pattern = "_Q\\.csv$", full.names = TRUE) else character(0)
+  dir_sectcont <- if (!is.null(contour) && "SectCont" %in% names(contour) && !is.na(contour$SectCont[1]) && nzchar(as.character(contour$SectCont[1]))) {
+    dirname(as.character(contour$SectCont[1]))
+  } else ""
+
+  # Helper : charge l'observation locale (*_Q.csv) ou la telecharge via FILINO_LitOFB si absente
+  # Requete OFB sur [date_min, date_max + 2 jours], mais retour recadre strictement sur [date_min, date_max]
+  c2d_get_obs_q <- function(sc_nom, date_min, date_max) {
+    read_obs_csv <- function(f) {
+      ob <- tryCatch(utils::read.csv(f, stringsAsFactors = FALSE), error = function(e) NULL)
+      if (is.null(ob) || ncol(ob) < 2) return(NULL)
+      d_obs <- as.POSIXct(ifelse(grepl(" ", ob[[1]]), ob[[1]], paste(ob[[1]], "00:00:00")), tz = "UTC")
+      q_obs <- abs(suppressWarnings(as.numeric(ob[[2]])))
+      ok_o <- !is.na(d_obs) & is.finite(q_obs) & d_obs >= date_min & d_obs <= date_max
+      if (!any(ok_o)) return(NULL)
+      data.frame(FICHIER = "Observation", DATE = d_obs[ok_o], Q = q_obs[ok_o], VARIANTE = "Observation", stringsAsFactors = FALSE)
+    }
+
+    # 1) Verifier les CSV locaux existants
+    cand_dirs <- unique(c(dsnscobs, dir_sectcont))
+    cand_dirs <- cand_dirs[nzchar(cand_dirs) & dir.exists(cand_dirs)]
+    for (cd in cand_dirs) {
+      f_local <- file.path(cd, paste0(sc_nom, "_Q.csv"))
+      if (file.exists(f_local)) {
+        res_loc <- read_obs_csv(f_local)
+        if (!is.null(res_loc)) return(res_loc)
+      }
+    }
+
+    # 2) Sinon, telechargement automatique via FILINO_LitOFB si le nom contient un code station Banque Hydro
+    if (!grepl("^Bh[A-Z0-9]{8,10}Bnbv", sc_nom) || grepl("^BhBnbv", sc_nom)) return(NULL)
+    cd_st <- substr(sub("Bnbv.*", "", sc_nom), 3, 20)
+    if (!exists("FILINO_LitOFB", mode = "function")) return(NULL)
+
+    # S'assurer que NomStHydro est defini pour FILINO_LitOFB (cache local des archives .tar)
+    if (!exists("NomStHydro", inherits = TRUE)) {
+      dir_hyd <- "C:/BDD/HYDROMETRIE"
+      if (!dir.exists(dir_hyd)) dir.create(dir_hyd, recursive = TRUE, showWarnings = FALSE)
+      assign("NomStHydro", file.path(dir_hyd, "stations.gpkg"), envir = .GlobalEnv)
+    }
+
+    res_ofb <- tryCatch({
+      message("[COMPA][OBS] Telechargement OFB pour ", cd_st, " (", format(date_min, "%Y-%m-%d"), " -> ", format(date_max + 2 * 86400, "%Y-%m-%d"), ")")
+      out <- FILINO_LitOFB(cd_st, c(date_min, date_max + 2 * 86400), 3600 * 24, NULL)
+      if (length(out) >= 2 && is.data.frame(out[[2]]) && nrow(out[[2]]) > 0 && "debit_m3_s" %in% names(out[[2]])) {
+        hd <- out[[2]]
+        d_raw <- as.POSIXct(hd$dtmesure, tz = "UTC")
+        q_raw <- abs(suppressWarnings(as.numeric(hd$debit_m3_s)))
+        ok_r <- !is.na(d_raw) & is.finite(q_raw)
+        if (any(ok_r)) {
+          # Sauvegarder en cache CSV (_SectionsControles/<NOMPOST>/<sc_nom>_Q.csv)
+          if (!dir.exists(dsnscobs)) dir.create(dsnscobs, recursive = TRUE, showWarnings = FALSE)
+          f_cache <- file.path(dsnscobs, paste0(sc_nom, "_Q.csv"))
+          df_exp <- data.frame(Date = format(d_raw[ok_r], "%Y-%m-%d %H:%M:%S"),
+                               Q    = q_raw[ok_r],
+                               nom  = paste0(sc_nom, "_obs"),
+                               stringsAsFactors = FALSE)
+          if (file.exists(f_cache)) {
+            old_c <- tryCatch(utils::read.csv(f_cache, stringsAsFactors = FALSE), error = function(e) NULL)
+            if (!is.null(old_c) && ncol(old_c) >= 3) {
+              names(old_c)[1:3] <- c("Date", "Q", "nom")
+              df_exp <- rbind(old_c[, 1:3], df_exp)
+              df_exp <- df_exp[!duplicated(df_exp$Date), , drop = FALSE]
+            }
+          }
+          utils::write.csv(df_exp, f_cache, row.names = FALSE)
+          ok_win <- d_raw[ok_r] >= date_min & d_raw[ok_r] <= date_max
+          if (any(ok_win)) {
+            return(data.frame(FICHIER = "Observation", DATE = d_raw[ok_r][ok_win], Q = q_raw[ok_r][ok_win],
+                              VARIANTE = "Observation", stringsAsFactors = FALSE))
+          }
+        }
+      }
+      NULL
+    }, error = function(e) {
+      message("[COMPA][OBS] Indisponible pour ", cd_st, " : ", conditionMessage(e))
+      NULL
+    })
+    res_ofb
+  }
 
   # Palette lisible et stable par variante
   base_cols <- c("#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00",
@@ -208,21 +286,18 @@ c2d_comparaison_scenarios <- function(dsnlayer, dsnlayerC, contour = NULL) {
         )
       }
 
-      # Charger Observation si disponible pour cette section et periode
-      df_obs <- NULL
-      if (length(sc_list_obs) > 0) {
-        f_obs <- grep(paste0(sc_nom, "_Q\\.csv$"), sc_list_obs, value = TRUE)
-        if (length(f_obs) > 0) {
-          ob <- tryCatch(utils::read.csv(f_obs[1], stringsAsFactors = FALSE), error = function(e) NULL)
-          if (!is.null(ob) && ncol(ob) >= 2) {
-            d_obs <- as.POSIXct(ifelse(grepl(" ", ob[[1]]), ob[[1]], paste(ob[[1]], "00:00:00")), tz = "UTC")
-            q_obs <- abs(suppressWarnings(as.numeric(ob[[2]])))
-            ok_o <- !is.na(d_obs) & is.finite(q_obs) & d_obs >= min(df_sub$DATE) & d_obs <= max(df_sub$DATE)
-            if (any(ok_o)) {
-              df_obs <- data.frame(FICHIER = "Observation", DATE = d_obs[ok_o], Q = q_obs[ok_o], VARIANTE = "Observation", stringsAsFactors = FALSE)
-            }
-          }
-        }
+      # Charger Observation (locale ou telechargee automatiquement via FILINO_LitOFB)
+      # Recadree strictement sur la fenetre de la simulation [min(DATE), max(DATE)]
+      df_obs <- c2d_get_obs_q(sc_nom, min(df_sub$DATE), max(df_sub$DATE))
+      if (!is.null(df_obs) && nrow(df_obs) > 0) {
+        idx_mo <- which.max(df_obs$Q)
+        synthese_list[[length(synthese_list) + 1L]] <- data.frame(
+          EVENEMENT = ev, SECTION = sc_nom, VARIANTE = "Observation",
+          QMAX_M3S = round(df_obs$Q[idx_mo], 3),
+          TPIC_H   = round(as.numeric(difftime(df_obs$DATE[idx_mo], min(df_sub$DATE), units = "hours")), 2),
+          DATE_PIC = format(df_obs$DATE[idx_mo], "%Y-%m-%d %H:%M"),
+          stringsAsFactors = FALSE
+        )
       }
 
       # Nom & titre conformes a Obs_sim : <SECTION>_<SECTEUR>_<EvtsYYYYMM>.jpg
