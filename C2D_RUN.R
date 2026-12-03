@@ -107,7 +107,8 @@ ChoixETAPE = cbind(
   "09 Fusion générale des résultats SIG de chaque secteurs par scénarios",
   "10 EN CONSTRUCTION Evaluation (CSI, Stat, VIDEOS)",
   "11 Suivi Avancement",
-  "12 Vérification stabilité des calculs (.sortie -> gpkg + reprise)"
+  "12 Vérification stabilité des calculs (.sortie -> gpkg + reprise)",
+  "13 Comparaison scénarios / fonctions de production (PNG + carte HTML)"
 )
 
 cat("\n")
@@ -204,7 +205,6 @@ if (length(nchoix)>0){
     GA_THETAI            <- 0.20
     GA_THETAS            <- 0.40
     mode_scenario_manuel <- FALSE
-    comparaison_scenarios <- FALSE
 
     source(file.path(chem_routine,"C2D_ParamUser",listSect), encoding="utf-8")
     if (file.exists(SecteurGRASS_)==F){dir.create(dirname(dirname(SecteurGRASS_)))}
@@ -222,7 +222,7 @@ if (length(nchoix)>0){
       
       ETAPE=ETAPE[-c(1,2)]
       
-      ETAPE=as.matrix(c(ETAPE[1:6],0,ETAPE[6],ETAPE[7:8],0,ETAPE[9],ETAPE[10],ETAPE[11],0,ETAPE[12]))
+      ETAPE=as.matrix(c(ETAPE[1:6],0,ETAPE[6],ETAPE[7:8],0,ETAPE[9],ETAPE[10],ETAPE[11],0,ETAPE[12],ETAPE[13]))
       
       fun_check_exist(file.path(dsnlayer,nomlayerC))
       if (ETAPE[5]==1){
