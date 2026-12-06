@@ -25,7 +25,8 @@ Etape2_PPutils_GMSH=function()
         py_cmds,
         paste0("python ", shQuote(file.path(py_dir, "interp_pts_to_grd.py")),
                " -p ", nom_Rast, ".csv -m ", grd_rel, " -o ", out_grd,
-               " -n ", as.character(contour$NINTERPMNT)),
+               " -n ", as.character(contour$NINTERPMNT),
+               ifelse(exists("is_python_gpu") && !is_python_gpu(), " --cpu", "")),
         paste0("if not exist ", out_grd, " exit /b 1")
       )
     }

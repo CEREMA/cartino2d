@@ -351,6 +351,52 @@ is_telemac_v91 = function()
   return(FALSE)
 }
 
+# Détection d'un GPU NVIDIA CUDA disponible (résultat mis en cache pour la session)
+has_nvidia_gpu = function()
+{
+  if (exists(".c2d_has_nvidia_gpu_cache", envir = .GlobalEnv)) {
+    return(isTRUE(get(".c2d_has_nvidia_gpu_cache", envir = .GlobalEnv)))
+  }
+  ok <- FALSE
+  smi <- Sys.which("nvidia-smi")
+  if (nzchar(smi)) {
+    out <- tryCatch(
+      suppressWarnings(system2(smi, args = c("--query-gpu=name", "--format=csv,noheader"),
+                               stdout = TRUE, stderr = FALSE)),
+      error = function(e) character(0)
+    )
+    ok <- length(out) > 0 && any(nzchar(trimws(out)))
+  }
+  assign(".c2d_has_nvidia_gpu_cache", ok, envir = .GlobalEnv)
+  return(ok)
+}
+
+# Helper d'activation du GPU CUDA pour les scripts Python (étapes 2 et 7)
+# Paramètre utilisateur : Python_GPU = "AUTO" (ou TRUE, défaut si absent) | FALSE (ou "CPU", force --cpu)
+is_python_gpu = function()
+{
+  if (!exists("Python_GPU", envir = .GlobalEnv)) {
+    return(has_nvidia_gpu())
+  }
+  val <- get("Python_GPU", envir = .GlobalEnv)
+  if (isFALSE(val) || identical(val, 0) || identical(val, 0L)) {
+    return(FALSE)
+  }
+  if (is.character(val)) {
+    s <- toupper(trimws(val[1]))
+    if (s %in% c("FALSE", "F", "0", "NO", "NON", "CPU")) {
+      return(FALSE)
+    }
+    if (s %in% c("AUTO", "TRUE", "T", "1", "YES", "OUI", "GPU")) {
+      return(has_nvidia_gpu())
+    }
+  }
+  if (isTRUE(val) || identical(val, 1) || identical(val, 1L)) {
+    return(has_nvidia_gpu())
+  }
+  return(has_nvidia_gpu())
+}
+
 # Résolution rétrocompatible vecteur (.gpkg prioritaire, repli .shp pour anciens dossiers)
 c2d_find_vec = function(dir, base_name)
 {
@@ -908,7 +954,7 @@ plot_sc_obs_oh <- function() {
         
         p_final <- subplot(plots_list, nrows = rows_val, shareX = TRUE, heights = heights, titleY = TRUE) %>%
           layout(title = list(text = titre), hovermode = "closest", legend = list(title = list(text = "")))
-        saveWidget(partial_bundle(p_final), file = output_path, selfcontained = TRUE, libdir = "lib")
+        saveWidget(tryCatch(partial_bundle(p_final), error = function(e) p_final), file = output_path, selfcontained = TRUE, libdir = "lib")
       }
       
       message("  -> [EXPORT] HTML Q/Z/H")
@@ -1016,7 +1062,7 @@ plot_sc_obs_oh <- function() {
           p_vqs <- subplot(plots_vqs, nrows = 2, shareX = TRUE, titleY = TRUE) %>%
             layout(title = paste("Bilan Volume -", racine_nom), legend = list(title = list(text = ""), orientation = "v"))
         }
-        saveWidget(partial_bundle(p_vqs), file = p_vqs_out, selfcontained = TRUE, libdir = "lib")
+        saveWidget(tryCatch(partial_bundle(p_vqs), error = function(e) p_vqs), file = p_vqs_out, selfcontained = TRUE, libdir = "lib")
       }
       
       # 2. Flux and Culverts (QS, QOH)
@@ -1046,7 +1092,7 @@ plot_sc_obs_oh <- function() {
           }
           p_qs <- subplot(plots_list, nrows = r, shareX = TRUE, heights = h, titleY=TRUE) %>%
             layout(title = paste("Sorties -", racine_nom), hovermode = "closest", legend = list(title = list(text = "")))
-          saveWidget(partial_bundle(p_qs), file = p_qs_out, selfcontained = TRUE, libdir = "lib")
+          saveWidget(tryCatch(partial_bundle(p_qs), error = function(e) p_qs), file = p_qs_out, selfcontained = TRUE, libdir = "lib")
         }
         
         if (!file.exists(p_qoh_out) && any(grepl("CULVERT", df_long$name))) {
@@ -1130,7 +1176,7 @@ plot_sc_obs_oh <- function() {
           }
           p_qoh <- subplot(plots_list, nrows = r, shareX = TRUE, heights = h, titleY=TRUE) %>%
             layout(title = paste("Ouvrages -", racine_nom), hovermode = "closest", legend = list(title = list(text = "")))
-          saveWidget(partial_bundle(p_qoh), file = p_qoh_out, selfcontained = TRUE, libdir = "lib")
+          saveWidget(tryCatch(partial_bundle(p_qoh), error = function(e) p_qoh), file = p_qoh_out, selfcontained = TRUE, libdir = "lib")
         }
       }
     }
