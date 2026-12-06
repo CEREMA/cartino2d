@@ -192,6 +192,11 @@ if (length(nchoix)>0){
       nlal = which(listSect %in% nchoixZS)
       listSect=listSect[nlal]
     }
+    # Reinitialisation des parametres optionnels avant de sourcer C2D_ParamUtilisateur
+    # (evite d'heriter des variables d'un run precedent restees dans .GlobalEnv)
+    SWI        <- FALSE
+    Python_GPU <- "AUTO"
+
     source(file.path(chem_routine,"C2D_ParamUser",listSect), encoding="utf-8")
     if (file.exists(SecteurGRASS_)==F){dir.create(dirname(dirname(SecteurGRASS_)))}
     #Vérification de la présence des fichiers ou répertoires
