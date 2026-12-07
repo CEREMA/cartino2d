@@ -53,8 +53,25 @@ Etape10_PostTelemacGrass=function()
         { 
           valid_vec_path <- c2d_find_vec(dsnlayerC, nom_STEP2_Zone_Valid_Calcul)
           if (is.null(valid_vec_path)) valid_vec_path <- file.path(dsnlayerC, paste0(nom_STEP2_Zone_Valid_Calcul, ".gpkg"))
-          cmd=paste0("v.in.ogr -o --quiet --overwrite input=",valid_vec_path," output=",nom_STEP2_Zone_Valid_Calcul)
+          mask_vec_path <- valid_vec_path
+          tmp_mask_gpkg <- NULL
+          if (!(is.na(contour$SourceDeb) | nchar(contour$SourceDeb) == 0)) {
+            exz_val <- suppressWarnings(as.numeric(contour$Exzeco))
+            dx_val <- suppressWarnings(as.numeric(contour$Cont1_Dx))
+            buf_neg <- if (!is.na(exz_val) && exz_val > 0) exz_val / 4 else if (!is.na(dx_val) && dx_val > 0) dx_val / 4 else 0
+            if (buf_neg > 0) {
+              contour_valide <- sf::st_read(valid_vec_path, quiet = TRUE)
+              contour_valide_buf <- sf::st_buffer(contour_valide, -buf_neg)
+              if (nrow(contour_valide_buf) > 0 && !all(sf::st_is_empty(contour_valide_buf))) {
+                tmp_mask_gpkg <- tempfile(pattern = paste0(nom_STEP2_Zone_Valid_Calcul, "_debit_"), fileext = ".gpkg")
+                c2d_write_gpkg(contour_valide_buf, tmp_mask_gpkg, nom_STEP2_Zone_Valid_Calcul)
+                mask_vec_path <- tmp_mask_gpkg
+              }
+            }
+          }
+          cmd=paste0("v.in.ogr -o --quiet --overwrite input=",shQuote(mask_vec_path)," output=",nom_STEP2_Zone_Valid_Calcul)
           print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
+          if (!is.null(tmp_mask_gpkg) && file.exists(tmp_mask_gpkg)) unlink(tmp_mask_gpkg)
           
           
           for (iparam in 1:length(extsortieASC))
@@ -70,14 +87,7 @@ Etape10_PostTelemacGrass=function()
               system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
               next
             }
-            
-            if(!(is.na(contour$SourceDeb) | nchar(contour$SourceDeb)==0))
-            {
-              contour_valide <- st_read(valid_vec_path)
-              
-              contour_valide <- st_buffer(contour_valide,-(as.numeric(contour$Exzeco)/4))
-              
-            }
+
             
             ##############Creation d'un fichier VRT###############
             print(paste0(nomcontour," ---- Travail du lidar dans Grass"))
