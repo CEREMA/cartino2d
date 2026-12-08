@@ -58,7 +58,7 @@ Etape10_PostTelemacGrass=function()
           if (!(is.na(contour$SourceDeb) | nchar(contour$SourceDeb) == 0)) {
             exz_val <- suppressWarnings(as.numeric(contour$Exzeco))
             dx_val <- suppressWarnings(as.numeric(contour$Cont1_Dx))
-            buf_neg <- if (!is.na(exz_val) && exz_val > 0) exz_val / 4 else if (!is.na(dx_val) && dx_val > 0) dx_val / 4 else 0
+            buf_neg <- if (!is.na(exz_val) && exz_val > 0) exz_val else if (!is.na(dx_val) && dx_val > 0) max(dx_val / 4, 2) else 2
             if (buf_neg > 0) {
               contour_valide <- sf::st_read(valid_vec_path, quiet = TRUE)
               contour_valide_buf <- sf::st_buffer(contour_valide, -buf_neg)
