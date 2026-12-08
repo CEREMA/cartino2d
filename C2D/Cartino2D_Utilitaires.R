@@ -24,8 +24,11 @@ DataObs_choix=function()
 }
 # Écriture GeoPackage sécurisée : supprime l'attribut 'fid' auto-généré pour éviter tout conflit sf/QGIS/GRASS
 c2d_write_gpkg <- function(obj, dsn_gpkg, layer_name = NULL) {
-  if (inherits(obj, "sf") && "fid" %in% names(obj)) {
-    obj <- obj[, setdiff(names(obj), "fid"), drop = FALSE]
+  if (inherits(obj, "sf")) {
+    fid_cols <- names(obj)[tolower(names(obj)) == "fid"]
+    if (length(fid_cols) > 0) {
+      obj <- obj[, setdiff(names(obj), fid_cols), drop = FALSE]
+    }
   }
   if (is.null(layer_name)) {
     layer_name <- tools::file_path_sans_ext(basename(dsn_gpkg))

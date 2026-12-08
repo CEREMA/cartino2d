@@ -64,7 +64,7 @@ Etape10_PostTelemacGrass=function()
               contour_valide_buf <- sf::st_buffer(contour_valide, -buf_neg)
               if (nrow(contour_valide_buf) > 0 && !all(sf::st_is_empty(contour_valide_buf))) {
                 tmp_mask_gpkg <- tempfile(pattern = paste0(nom_STEP2_Zone_Valid_Calcul, "_debit_"), fileext = ".gpkg")
-                c2d_write_gpkg(contour_valide_buf, tmp_mask_gpkg, nom_STEP2_Zone_Valid_Calcul)
+                c2d_write_gpkg(sf::st_sf(geometry = sf::st_geometry(contour_valide_buf)), tmp_mask_gpkg, nom_STEP2_Zone_Valid_Calcul)
                 mask_vec_path <- tmp_mask_gpkg
               }
             }
