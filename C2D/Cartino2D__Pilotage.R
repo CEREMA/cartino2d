@@ -20,31 +20,24 @@ st_crs(contours) = crs
 # Champ=contours$SourceDeb
 # NomChamp="SourceDeb"
 fun_check_Champ =
-  function(Champ,NomChamp) {
-    if(!is.numeric(Champ)){
-      Champ=unique(Champ)
-      Champ=Champ[which(nchar(Champ)>2)]
-      Champ=Champ[which(substr(Champ,2,2)==":")]
-      if (length(which(file.exists(Champ)==F))>0)
-      {
-        print(paste("BUG Champ:",NomChamp, Champ[file.exists(Champ)==F],"INTROUVABLE"))
-      }
-      if (length(which(tools::file_ext(Champ)!="shp"))>0)
-      {
-        print(paste("BUG Champ:",NomChamp, Champ[which(tools::file_ext(Champ)!="shp")],"NOM FICHIER INVALIDE"))
+  function(Champ, NomChamp) {
+    if (!is.numeric(Champ)) {
+      Champ = unique(as.character(Champ))
+      Champ = Champ[!is.na(Champ)]
+      Champ = trimws(Champ)
+      Champ = Champ[which(nchar(Champ) > 2)]
+      Champ = Champ[which(substr(Champ, 2, 2) == ":")]
+      if (length(Champ) > 0) {
+        if (any(!file.exists(Champ))) {
+          print(paste("BUG Champ:", NomChamp, Champ[!file.exists(Champ)], "INTROUVABLE"))
+        }
+        ext_invalide = !(tolower(tools::file_ext(Champ)) %in% c("shp", "gpkg"))
+        if (any(ext_invalide)) {
+          print(paste("BUG Champ:", NomChamp, Champ[ext_invalide], "NOM FICHIER INVALIDE"))
+        }
       }
     }
   }
-
-fun_check_Champ(contours$Exzeco,"Exzeco")
-fun_check_Champ(contours$SourceDeb,"SourceDeb")
-fun_check_Champ(contours$MNT,"MNT")
-fun_check_Champ(contours$Friction,"Friction")
-fun_check_Champ(contours$CN,"CN")
-if ("KS" %in% names(contours)) fun_check_Champ(contours$KS,"KS")
-fun_check_Champ(contours$OH,"OH")
-fun_check_Champ(contours$LigContr,"LigContr")
-fun_check_Champ(contours$SectCont,"SectCont")
 
 # là où on a tous les fichiers de qml, cas mascaret, qgz...
 dsnlayer_PreRequis = "\\_Cartino2D_PreRequis"
@@ -80,6 +73,19 @@ if (ETAPE[9]==1 | ETAPE[10]==1)
   contours=contours[which(contours$STEP_PRE==0),]
   contours=contours[order(contours$NOM,decreasing=T),]
   nsecteur = which(contours$STEP_PRE == 0)
+}
+
+if (length(nsecteur) > 0) {
+  contours_check <- contours[nsecteur, ]
+  fun_check_Champ(contours_check$Exzeco, "Exzeco")
+  fun_check_Champ(contours_check$SourceDeb, "SourceDeb")
+  fun_check_Champ(contours_check$MNT, "MNT")
+  fun_check_Champ(contours_check$Friction, "Friction")
+  fun_check_Champ(contours_check$CN, "CN")
+  if ("KS" %in% names(contours_check)) fun_check_Champ(contours_check$KS, "KS")
+  fun_check_Champ(contours_check$OH, "OH")
+  fun_check_Champ(contours_check$LigContr, "LigContr")
+  fun_check_Champ(contours_check$SectCont, "SectCont")
 }
 
 # print(contours$NOM)
