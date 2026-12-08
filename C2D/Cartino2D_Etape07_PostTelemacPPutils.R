@@ -135,7 +135,7 @@ Etape9_PostTelemacPPutils=function()
             } else {
               paste0("CALL ", gsub("/", "\\\\", telemac_folder), "\\configs\\pysource.bat")
             }
-            write(telemac_env_bat_pp, file = zzRV)
+            writeLines(c("chcp 850 >nul", telemac_env_bat_pp), con = zzRV)
           }
           write(""                                                            , file = zzRV, append=T)
           write("SET T2DEXEC=%HOMETEL%\\scripts\\python3\\run_telfile.py"     , file = zzRV, append=T)
