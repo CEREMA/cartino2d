@@ -1888,7 +1888,7 @@ build_telemac_env_lines <- function(t_folder)
   if (file.exists(env_bat)) {
     raw_bytes <- readBin(env_bat, "raw", n = min(file.info(env_bat)$size, 8192))
     if (as.raw(13) %in% raw_bytes) {
-      return(paste0("CALL ", t_win, "\\env_openTELEMAC.bat"))
+      return(c("chcp 850 >nul", paste0("CALL ", t_win, "\\env_openTELEMAC.bat")))
     }
     # Fallback si env_openTELEMAC.bat est en LF-only (cmd.exe échoue sur les :: UTF-8 en LF)
     ext_dirs <- list.dirs(file.path(t_folder, "external"), recursive = FALSE, full.names = TRUE)
@@ -1898,6 +1898,7 @@ build_telemac_env_lines <- function(t_folder)
     py_dir <- ext_dirs[grepl("python", basename(ext_dirs), ignore.case = TRUE)][1]
     py_win <- if (!is.na(py_dir)) gsub("/", "\\\\", py_dir) else paste0(t_win, "\\external\\python-3.12.10")
     return(c(
+      "chcp 850 >nul",
       paste0("SET HOMETEL=", t_win),
       paste0("SET SYSTELCFG=", t_win, "\\systel.cfg"),
       paste0("SET PYTHONHOME=", py_win),
@@ -1905,7 +1906,7 @@ build_telemac_env_lines <- function(t_folder)
       paste0("SET PATH=", t_win, "\\scripts;", t_win, "\\scripts\\python3;", py_win, ";", py_win, "\\Scripts;", ext_bins_win, ";", t_win, "\\bin;%PATH%")
     ))
   } else {
-    return(paste0("CALL ", t_win, "\\configs\\pysource.bat"))
+    return(c("chcp 850 >nul", paste0("CALL ", t_win, "\\configs\\pysource.bat")))
   }
 }
 
