@@ -72,3 +72,12 @@ walltime_tgcc       <- 8
 
 # Seuil de découpage en cœurs par taille de maillage (typiquement 25000 à 50000 nœuds par cœur)
 DecoupCoeurs        <- 25000
+
+# Nombre de cœurs par nœud TGCC (ex: 64 ou 128 sur Irène Rome)
+NCoeurs_tgcc        <- 64
+
+# Nombre de cœurs forcé pour TGCC (mettre NA pour calcul automatique via DecoupCoeurs)
+nbcores_tgcc        <- 64
+
+# Nombre de nœuds forcé pour TGCC (mettre NA pour calcul automatique via NCoeurs_tgcc)
+ncnode_tgcc         <- 1

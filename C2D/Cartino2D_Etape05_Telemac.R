@@ -61,15 +61,14 @@ ecriture_fichier_sh <- function(casfiles, dto_, dirs){
     nlines = 1
   ))[2]
   
-  # tests FP MAMP
-  # DecoupCoeurs=50000#25000
-  NCoeurs=64#48
-  nbcores <- floor(nbnodes/DecoupCoeurs)
-  ncnode_tgcc <- max(1,floor(nbcores/NCoeurs))
-  nbcores <- NCoeurs*ncnode_tgcc
-  nbcores=64
-  ncnode_tgcc=1
-  cat("FP ",nbcores,"\n")
+  NCoeurs <- if (exists("NCoeurs_tgcc") && !is.null(NCoeurs_tgcc) && !is.na(NCoeurs_tgcc)) as.numeric(NCoeurs_tgcc) else 64
+  nbcores_auto <- floor(nbnodes / DecoupCoeurs)
+  ncnode_auto  <- max(1, floor(nbcores_auto / NCoeurs))
+  nbcores_auto <- NCoeurs * ncnode_auto
+
+  ncnode_tgcc_val <- if (exists("ncnode_tgcc") && !is.null(ncnode_tgcc) && !is.na(ncnode_tgcc)) as.numeric(ncnode_tgcc) else ncnode_auto
+  nbcores <- if (exists("nbcores_tgcc") && !is.null(nbcores_tgcc) && !is.na(nbcores_tgcc)) as.numeric(nbcores_tgcc) else nbcores_auto
+  cat("TGCC nbcores =", nbcores, "| ncnode =", ncnode_tgcc_val, "\n")
   
   fun_write1 <- function(X){
     # write("     ",file=dto[[X]], append=F)
@@ -79,7 +78,7 @@ ecriture_fichier_sh <- function(casfiles, dto_, dirs){
     # write(paste0("#MSUB -Q long"),file=dto[[X]], append=T)
     write(paste0("#MSUB -T " ,as.character(walltime_tgcc*3600)),file=dto[[X]], append=T)
     write(paste0("#MSUB -n ",as.character(nbcores)),file=dto[[X]], append=T)
-    write(paste0("#MSUB -N ",ncnode_tgcc),file=dto[[X]], append=T)
+    write(paste0("#MSUB -N ",ncnode_tgcc_val),file=dto[[X]], append=T)
     write(paste0("#MSUB -A ",project_tgcc),file=dto[[X]], append=T)
     write(paste0("#MSUB -m ","work"),file=dto[[X]], append=T)
     write('export ROOT="/ccc/work/cont003/gen14287/gen14287/telemac-mascaret-muffins"',file=dto[[X]], append=T)
