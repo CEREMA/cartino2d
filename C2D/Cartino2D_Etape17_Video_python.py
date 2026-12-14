@@ -1,6 +1,7 @@
 """Pure-Python (no-QGIS) headless frame renderer for Cartino2D Etape 17."""
 
 import json
+import math
 import os
 import struct
 import sys
@@ -11,6 +12,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.colors as mcolors
 import matplotlib.patches as mpatches
+from matplotlib.path import Path as MplPath
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
 import numpy as np
@@ -139,7 +141,7 @@ def _hex_to_rgba(hex_color, alpha_255):
 
 
 def parse_qml_colormap(qml_path):
-    """Parse QGIS .qml colorrampshader into transparent-under cmap, norm, and legend."""
+    """Parse QGIS .qml colorrampshader into finite-bound cmap, norm, and legend."""
     root = ET.parse(qml_path).getroot()
     items = []
     for elem in root.findall(".//colorrampshader/item"):
@@ -162,7 +164,9 @@ def parse_qml_colormap(qml_path):
         raise ValueError(f"Aucune classe <item> trouvee dans le QML : {qml_path}")
 
     items.sort(key=lambda it: it["value"])
-    transparent_vals = [it["value"] for it in items if it["alpha"] == 0]
+    transparent_vals = [
+        it["value"] for it in items if it["alpha"] == 0 and math.isfinite(it["value"])
+    ]
     min_visible = max(transparent_vals) if transparent_vals else 0.0
 
     visible_items = [it for it in items if it["alpha"] > 0]
@@ -171,21 +175,25 @@ def parse_qml_colormap(qml_path):
 
     legend_title = items[0]["label"] if items[0]["alpha"] == 0 else os.path.basename(qml_path)
 
-    # In QGIS discrete colorrampshader, each item value is the upper bound of its bin
-    bounds = [min_visible] + [it["value"] for it in visible_items]
-    colors = [it["rgba"] for it in visible_items]
+    # Split finite upper-bound bins from any trailing 'inf' bin (handled by set_over)
+    finite_items = [it for it in visible_items if math.isfinite(it["value"])]
+    inf_items = [it for it in visible_items if not math.isfinite(it["value"])]
 
-    # Ensure strictly increasing bounds
-    clean_bounds = [bounds[0]]
+    if not finite_items:
+        raise ValueError(f"Aucune borne finie dans le QML : {qml_path}")
+
+    clean_bounds = [min_visible]
     clean_colors = []
-    for i in range(1, len(bounds)):
-        if bounds[i] > clean_bounds[-1]:
-            clean_bounds.append(bounds[i])
-            clean_colors.append(colors[i - 1])
+    for it in finite_items:
+        if it["value"] > clean_bounds[-1]:
+            clean_bounds.append(it["value"])
+            clean_colors.append(it["rgba"])
+
+    over_color = inf_items[-1]["rgba"] if inf_items else clean_colors[-1]
 
     cmap = mcolors.ListedColormap(clean_colors)
     cmap.set_under((0.0, 0.0, 0.0, 0.0))
-    cmap.set_over(clean_colors[-1])
+    cmap.set_over(over_color)
     cmap.set_bad((0.0, 0.0, 0.0, 0.0))
     norm = mcolors.BoundaryNorm(clean_bounds, cmap.N, clip=False)
 
@@ -236,6 +244,119 @@ def parse_datetime_value(date_val, heure_val=None, format_dt=None):
             continue
 
     raise ValueError(f"Impossible de parser la date/heure : '{combined}'")
+
+
+def _extract_polygon_rings(geom):
+    """Extract list of (exterior_coords, [hole_coords...]) from Shapely/OGR geometry."""
+    polygons = []
+    if hasattr(geom, "geom_type"):
+        gtype = geom.geom_type
+        if gtype == "Polygon":
+            ext = np.asarray(geom.exterior.coords, dtype=np.float64)[:, :2]
+            holes = [np.asarray(r.coords, dtype=np.float64)[:, :2] for r in geom.interiors]
+            polygons.append((ext, holes))
+        elif gtype == "MultiPolygon":
+            for part in geom.geoms:
+                ext = np.asarray(part.exterior.coords, dtype=np.float64)[:, :2]
+                holes = [np.asarray(r.coords, dtype=np.float64)[:, :2] for r in part.interiors]
+                polygons.append((ext, holes))
+        return polygons
+    return polygons
+
+
+def load_valid_zone_polygons(path):
+    """Load Step_Cartino2d_2_Valid_Calcul (.gpkg/.shp) polygons as [(ext, holes), ...]."""
+    if not path:
+        return []
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Couche zone valide introuvable : {path}")
+
+    try:
+        import geopandas as gpd
+
+        gdf = gpd.read_file(path)
+        polys = []
+        for geom in gdf.geometry:
+            if geom is not None and not geom.is_empty:
+                polys.extend(_extract_polygon_rings(geom))
+        if polys:
+            return polys
+    except ImportError:
+        pass
+
+    try:
+        import shapefile
+
+        if path.lower().endswith(".shp"):
+            sf = shapefile.Reader(path)
+            polys = []
+            for shp in sf.shapes():
+                pts = np.asarray(shp.points, dtype=np.float64)
+                if len(pts) < 3:
+                    continue
+                parts = list(shp.parts) + [len(pts)]
+                for i in range(len(parts) - 1):
+                    ring = pts[parts[i] : parts[i + 1], :2]
+                    if len(ring) >= 3:
+                        polys.append((ring, []))
+            if polys:
+                return polys
+    except ImportError:
+        pass
+
+    from osgeo import ogr
+
+    ds = ogr.Open(path)
+    if ds is None:
+        raise RuntimeError(f"Impossible d'ouvrir la zone valide : {path}")
+    lyr = ds.GetLayer(0)
+    polys = []
+    for feat in lyr:
+        geom = feat.GetGeometryRef()
+        if geom is None:
+            continue
+        gname = geom.GetGeometryName().upper()
+        geoms = [geom] if "POLYGON" == gname else [geom.GetGeometryRef(i) for i in range(geom.GetGeometryCount())]
+        for g in geoms:
+            if g is None or g.GetGeometryCount() == 0:
+                continue
+            ext_ring = g.GetGeometryRef(0)
+            ext = np.asarray(ext_ring.GetPoints(), dtype=np.float64)[:, :2]
+            holes = [
+                np.asarray(g.GetGeometryRef(r).GetPoints(), dtype=np.float64)[:, :2]
+                for r in range(1, g.GetGeometryCount())
+            ]
+            polys.append((ext, holes))
+    return polys
+
+
+def compute_zone_bounds(polygons, margin_ratio=0.02):
+    """Compute tight (xmin, xmax, ymin, ymax) from valid zone polygons."""
+    all_pts = np.vstack([ext for ext, _ in polygons])
+    xmin, ymin = all_pts.min(axis=0)
+    xmax, ymax = all_pts.max(axis=0)
+    dx = max(xmax - xmin, 1.0)
+    dy = max(ymax - ymin, 1.0)
+    return (
+        float(xmin - margin_ratio * dx),
+        float(xmax + margin_ratio * dx),
+        float(ymin - margin_ratio * dy),
+        float(ymax + margin_ratio * dy),
+    )
+
+
+def build_zone_mask(polygons, xx, yy):
+    """Return boolean mask of pixels inside valid_zone polygons (respecting holes)."""
+    if not polygons:
+        return np.ones(xx.shape, dtype=bool)
+    pts = np.column_stack((xx.ravel(), yy.ravel()))
+    inside = np.zeros(len(pts), dtype=bool)
+    for ext, holes in polygons:
+        poly_mask = MplPath(ext).contains_points(pts)
+        for hole in holes:
+            poly_mask &= ~MplPath(hole).contains_points(pts)
+        inside |= poly_mask
+    return inside.reshape(xx.shape)
 
 
 def _read_vector_points_and_attrs(path, col_date, col_heure):
@@ -312,41 +433,52 @@ def load_temporal_layers(layers_cfg):
                 ys.append(y_pt)
                 dts.append(dt)
 
+        fenetre_min = float(entry.get("fenetre_min", 15))
         loaded.append(
             {
                 "nom": entry.get("nom") or os.path.basename(path),
                 "xs": np.array(xs, dtype=np.float64),
                 "ys": np.array(ys, dtype=np.float64),
                 "dts": dts,
-                "mode": entry.get("mode", "cumulatif"),
-                "fenetre_sec": float(entry.get("fenetre_min", 15)) * 60.0,
+                "mode": entry.get("mode", "rouge_puis_vert"),
+                "fenetre_min": fenetre_min,
+                "fenetre_sec": fenetre_min * 60.0,
             }
         )
     return loaded
 
 
-def filter_layer_points(layer_item, current_dt):
-    """Return (N, 2) array of (x, y) points visible at current_dt."""
+def split_layer_points(layer_item, current_dt):
+    """Return {'primary': (N,2), 'secondary': (M,2)} arrays for current_dt."""
+    empty = np.empty((0, 2), dtype=np.float64)
     dts = layer_item["dts"]
     if not dts:
-        return np.empty((0, 2), dtype=np.float64)
-    if layer_item["mode"] == "cumulatif":
-        mask = np.array([dt <= current_dt for dt in dts], dtype=bool)
-    elif layer_item["mode"] == "fenetre":
-        half = layer_item["fenetre_sec"]
-        mask = np.array(
-            [abs((dt - current_dt).total_seconds()) <= half for dt in dts],
-            dtype=bool,
-        )
+        return {"primary": empty, "secondary": empty}
+
+    mode = layer_item["mode"]
+    sec = layer_item["fenetre_sec"]
+    elapsed = np.array([(current_dt - dt).total_seconds() for dt in dts], dtype=np.float64)
+
+    if mode == "rouge_puis_vert":
+        mask_red = (elapsed >= 0.0) & (elapsed < sec)
+        mask_green = elapsed >= sec
+        pts_red = np.column_stack((layer_item["xs"][mask_red], layer_item["ys"][mask_red])) if np.any(mask_red) else empty
+        pts_green = np.column_stack((layer_item["xs"][mask_green], layer_item["ys"][mask_green])) if np.any(mask_green) else empty
+        return {"primary": pts_red, "secondary": pts_green}
+
+    if mode == "cumulatif":
+        mask = elapsed >= 0.0
+    elif mode == "fenetre":
+        mask = np.abs(elapsed) <= sec
     else:
-        raise ValueError(f"Mode temporel inconnu : {layer_item['mode']}")
-    if not np.any(mask):
-        return np.empty((0, 2), dtype=np.float64)
-    return np.column_stack((layer_item["xs"][mask], layer_item["ys"][mask]))
+        raise ValueError(f"Mode temporel inconnu : {mode}")
+
+    pts = np.column_stack((layer_item["xs"][mask], layer_item["ys"][mask])) if np.any(mask) else empty
+    return {"primary": pts, "secondary": empty}
 
 
-def build_grid_lookup(tri, bounds, max_dim=1200):
-    """Precompute pixel-to-triangle index lookup once for fast imshow rendering."""
+def build_grid_lookup(tri, bounds, polygons=None, max_dim=1200):
+    """Precompute pixel-to-triangle lookup and valid-zone mask once."""
     xmin, xmax, ymin, ymax = bounds
     dx = max(xmax - xmin, 1.0)
     dy = max(ymax - ymin, 1.0)
@@ -360,9 +492,10 @@ def build_grid_lookup(tri, bounds, max_dim=1200):
     xs = np.linspace(xmin, xmax, nx)
     ys = np.linspace(ymin, ymax, ny)
     xx, yy = np.meshgrid(xs, ys)
-    trifinder = tri.get_trifinder()
-    tri_idx = trifinder(xx, yy)
-    return tri_idx
+    tri_idx = tri.get_trifinder()(xx, yy)
+    in_zone = build_zone_mask(polygons, xx, yy)
+    valid_mask = (tri_idx >= 0) & in_zone
+    return tri_idx, valid_mask
 
 
 def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
@@ -390,12 +523,22 @@ def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
     )
 
 
-def init_template_canvas(bounds, grid_shape, style_info, temporal_layers, titre_evt, dpi):
-    """Create a persistent matplotlib figure and artists for fast per-frame updates."""
+def init_template_canvas(
+    bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi
+):
+    """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
-    fig, ax = plt.subplots(figsize=(10.5, 7.5), dpi=int(dpi))
+    dx = max(xmax - xmin, 1.0)
+    dy = max(ymax - ymin, 1.0)
+    map_h = 7.6
+    map_w = max(4.5, min(11.0, map_h * dx / dy))
+    legend_w = 2.6
+    fig_w = map_w + legend_w
+    fig_h = map_h + 0.8
+
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=int(dpi))
     fig.patch.set_facecolor("white")
-    ax.set_facecolor("#f7f7f7")
+    ax.set_facecolor("#f3f3f3")
 
     init_grid = np.full(grid_shape, np.nan, dtype=np.float32)
     if style_info is not None:
@@ -418,33 +561,48 @@ def init_template_canvas(bounds, grid_shape, style_info, temporal_layers, titre_
             zorder=2,
         )
 
-    palette_pts = ["#d62728", "#1f77b4", "#ff7f0e", "#2ca02c"]
-    scatters = []
+    for ext, _ in polygons or []:
+        ax.plot(ext[:, 0], ext[:, 1], color="#666666", linewidth=0.7, alpha=0.8, zorder=4)
+
+    palette_pts = ["#e31a1c", "#1f77b4", "#ff7f0e", "#984ea3"]
+    scatter_pairs = []
     layer_handles = []
     for l_idx, l_item in enumerate(temporal_layers):
-        col = palette_pts[l_idx % len(palette_pts)]
-        sc = ax.scatter(
-            [],
-            [],
-            s=40,
-            c=col,
-            edgecolors="white",
-            linewidths=0.8,
-            zorder=6,
-        )
-        scatters.append(sc)
-        layer_handles.append(
-            plt.Line2D(
-                [0],
-                [0],
-                marker="o",
-                color="w",
-                label=l_item["nom"],
-                markerfacecolor=col,
-                markeredgecolor="white",
-                markersize=7,
+        if l_item["mode"] == "rouge_puis_vert":
+            sc_red = ax.scatter(
+                [], [], s=52, c="#e31a1c", edgecolors="white", linewidths=0.9, zorder=7
             )
-        )
+            sc_green = ax.scatter(
+                [], [], s=34, c="#33a02c", edgecolors="white", linewidths=0.7, zorder=6
+            )
+            scatter_pairs.append((sc_red, sc_green))
+            f_min = int(round(l_item["fenetre_min"]))
+            layer_handles.append(
+                plt.Line2D(
+                    [0], [0], marker="o", color="w",
+                    label=f"{l_item['nom']} (< {f_min} min)",
+                    markerfacecolor="#e31a1c", markeredgecolor="white", markersize=7,
+                )
+            )
+            layer_handles.append(
+                plt.Line2D(
+                    [0], [0], marker="o", color="w",
+                    label=f"{l_item['nom']} (>= {f_min} min)",
+                    markerfacecolor="#33a02c", markeredgecolor="white", markersize=6,
+                )
+            )
+        else:
+            col = palette_pts[l_idx % len(palette_pts)]
+            sc = ax.scatter(
+                [], [], s=40, c=col, edgecolors="white", linewidths=0.8, zorder=6
+            )
+            scatter_pairs.append((sc, None))
+            layer_handles.append(
+                plt.Line2D(
+                    [0], [0], marker="o", color="w", label=l_item["nom"],
+                    markerfacecolor=col, markeredgecolor="white", markersize=7,
+                )
+            )
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
@@ -453,7 +611,7 @@ def init_template_canvas(bounds, grid_shape, style_info, temporal_layers, titre_
     ax.set_yticks([])
 
     if titre_evt:
-        fig.suptitle(titre_evt, fontsize=13, fontweight="bold", y=0.97)
+        fig.suptitle(titre_evt, fontsize=13, fontweight="bold", x=0.03, y=0.97, ha="left")
     time_text = ax.set_title("", loc="right", fontsize=11, fontweight="bold", color="#222222", pad=6)
 
     draw_scale_bar(ax, xmin, xmax, ymin, ymax)
@@ -466,12 +624,13 @@ def init_template_canvas(bounds, grid_shape, style_info, temporal_layers, titre_
             handles.append(mpatches.Patch(facecolor=rgba, edgecolor="#555555", label=lbl))
     handles.extend(layer_handles)
 
+    right_margin = map_w / fig_w
     if handles:
         ax.legend(
             handles=handles,
             title=legend_title,
             loc="upper left",
-            bbox_to_anchor=(1.01, 1.0),
+            bbox_to_anchor=(1.015, 1.0),
             frameon=True,
             facecolor="white",
             framealpha=0.95,
@@ -479,8 +638,8 @@ def init_template_canvas(bounds, grid_shape, style_info, temporal_layers, titre_
             title_fontsize=9,
         )
 
-    fig.subplots_adjust(left=0.03, right=0.78, top=0.90, bottom=0.04)
-    return fig, im, scatters, time_text
+    fig.subplots_adjust(left=0.02, right=right_margin, top=0.90, bottom=0.03)
+    return fig, im, scatter_pairs, time_text
 
 
 def main():
@@ -495,6 +654,10 @@ def main():
     titre_evt = cfg.get("titre_evt", "")
     dpi = int(cfg.get("dpi", 150))
     max_frames = cfg.get("max_frames")
+
+    polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
+    if polygons:
+        print(f"[Python] Zone valide chargee ({len(polygons)} polygone(s))", flush=True)
 
     temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"))
 
@@ -512,14 +675,19 @@ def main():
 
         ikle = header["ikle"]
         tri = mtri.Triangulation(header["x"], header["y"], ikle)
-        bounds = (
-            float(header["x"].min()),
-            float(header["x"].max()),
-            float(header["y"].min()),
-            float(header["y"].max()),
+        if polygons:
+            bounds = compute_zone_bounds(polygons, margin_ratio=0.02)
+        else:
+            bounds = (
+                float(header["x"].min()),
+                float(header["x"].max()),
+                float(header["y"].min()),
+                float(header["y"].max()),
+            )
+
+        tri_idx, valid_mask = build_grid_lookup(
+            tri, bounds, polygons=polygons, max_dim=1200
         )
-        tri_idx = build_grid_lookup(tri, bounds, max_dim=1200)
-        valid_mask = tri_idx >= 0
         valid_tris = tri_idx[valid_mask]
 
         tpl_specs = {}
@@ -530,9 +698,10 @@ def main():
             style_info = parse_qml_colormap(qml_path) if qml_path else None
             frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
             os.makedirs(frames_dir, exist_ok=True)
-            fig, im, scatters, time_text = init_template_canvas(
+            fig, im, scatter_pairs, time_text = init_template_canvas(
                 bounds=bounds,
                 grid_shape=tri_idx.shape,
+                polygons=polygons,
                 style_info=style_info,
                 temporal_layers=temporal_layers,
                 titre_evt=titre_evt,
@@ -548,7 +717,7 @@ def main():
                 "frames_dir": frames_dir,
                 "fig": fig,
                 "im": im,
-                "scatters": scatters,
+                "scatter_pairs": scatter_pairs,
                 "time_text": time_text,
             }
             needed_vars.append(v_idx)
@@ -561,7 +730,7 @@ def main():
                 current_dt = t0_dt + timedelta(seconds=t_sec)
                 dt_str = current_dt.strftime("%d/%m/%Y %H:%M")
                 pts_by_layer = [
-                    filter_layer_points(l_item, current_dt)
+                    split_layer_points(l_item, current_dt)
                     for l_item in temporal_layers
                 ]
 
@@ -579,8 +748,10 @@ def main():
                     grid[valid_mask] = sampled
 
                     spec["im"].set_data(grid)
-                    for sc, pts in zip(spec["scatters"], pts_by_layer):
-                        sc.set_offsets(pts)
+                    for (sc_prim, sc_sec), pts_dict in zip(spec["scatter_pairs"], pts_by_layer):
+                        sc_prim.set_offsets(pts_dict["primary"])
+                        if sc_sec is not None:
+                            sc_sec.set_offsets(pts_dict["secondary"])
                     spec["time_text"].set_text(dt_str)
 
                     out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")

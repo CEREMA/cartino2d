@@ -10,6 +10,10 @@
 res_file <- "D:/Cartino2D/MonCalcul/r2d_resultat.res"
 out_dir  <- "D:/Cartino2D/MonCalcul/video_out"
 
+# Zone de calcul valide (.gpkg ou .shp) pour decouper et cadrer la carte
+# NULL = recherche auto de Step_Cartino2d_2_Valid_Calcul.gpkg/.shp pres du .res
+valid_zone_file <- NULL
+
 # Moteur de rendu :
 # - "python" : Python pur (numpy + matplotlib, sans QGIS, rapide)
 # - "pyqgis" : QGIS headless avec template .qpt
@@ -54,8 +58,9 @@ max_frames <- NULL  # NULL = tous les pas de temps ; entier (ex: 10L) pour test 
 # - col_date    : colonne date (ou date+heure si col_heure = NULL)
 # - col_heure   : colonne heure separee (NULL si une seule colonne)
 # - format_dt   : NULL = detection auto, sinon format strptime (ex: "%d/%m/%Y %H:%M:%S")
-# - mode        : "cumulatif" (reste visible apres apparition) ou "fenetre"
-# - fenetre_min : demi-largeur en minutes si mode == "fenetre"
+# - mode        : "rouge_puis_vert" (rouge pendant fenetre_min min puis vert),
+#                 "cumulatif" ou "fenetre"
+# - fenetre_min : duree en minutes avant passage au vert (ou demi-fenetre)
 # - qml         : chemin vers style QGIS optionnel (NULL si style par defaut)
 couches_temporelles <- list(
   list(
@@ -64,7 +69,7 @@ couches_temporelles <- list(
     col_date    = "date",
     col_heure   = "heure",
     format_dt   = NULL,
-    mode        = "cumulatif",
+    mode        = "rouge_puis_vert",
     fenetre_min = 15,
     qml         = NULL
   )
@@ -295,6 +300,28 @@ run_ffmpeg_video <- function(ffmpeg_bin, out_dir_path, template_names, fps_val, 
 # EXECUTION PRINCIPALE
 # ------------------------------------------------------------------------------
 
+detect_valid_zone <- function(user_zone = NULL, res_path = NULL) {
+  if (!is.null(user_zone) && nzchar(user_zone)) {
+    if (!file.exists(user_zone)) {
+      stop("valid_zone_file introuvable : ", user_zone)
+    }
+    return(normalizePath(user_zone, winslash = "/"))
+  }
+  if (!is.null(res_path)) {
+    res_dir <- dirname(res_path)
+    search_dirs <- unique(c(res_dir, dirname(res_dir)))
+    for (d in search_dirs) {
+      for (fname in c("Step_Cartino2d_2_Valid_Calcul.gpkg", "Step_Cartino2d_2_Valid_Calcul.shp")) {
+        cand <- file.path(d, fname)
+        if (file.exists(cand)) {
+          return(normalizePath(cand, winslash = "/"))
+        }
+      }
+    }
+  }
+  NULL
+}
+
 executer_etape_video <- function() {
   if (!file.exists(res_file)) {
     stop("Fichier .res introuvable : ", res_file)
@@ -306,6 +333,7 @@ executer_etape_video <- function() {
   script_dir  <- get_script_dir()
   ffmpeg_bin  <- detect_ffmpeg(ffmpeg_exe)
   telfile_cmd <- detect_run_telfile(run_telfile_cmd)
+  zone_path   <- detect_valid_zone(valid_zone_file, res_file)
   py_bin      <- if (identical(moteur_rendu, "python") || isTRUE(do_alter)) {
     tryCatch(detect_python(python_exe), error = function(e) NULL)
   } else {
@@ -328,6 +356,7 @@ executer_etape_video <- function() {
   cfg <- list(
     res_file            = normalizePath(res_to_render, winslash = "/"),
     out_dir             = normalizePath(out_dir, winslash = "/"),
+    valid_zone_file     = zone_path,
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
