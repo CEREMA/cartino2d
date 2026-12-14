@@ -104,7 +104,7 @@ def iter_serafin_frames(fh, header, var_indices, max_frames=None):
         t_raw = _read_fortran_record(fh)
         if t_raw is None:
             break
-        (t_sec,) = struct.unpack(fdtype, t_raw)
+        t_sec = float(np.frombuffer(t_raw, dtype=fdtype)[0])
         values = {}
         for v_idx in range(nbv):
             rec = _read_fortran_record(fh)
