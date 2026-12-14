@@ -768,7 +768,7 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
         else:
             mask = np.ones(len(t_h), dtype=bool)
         t_h_w = t_h[mask]
-        raw_w = rain_data["mean_raw_mm"][mask]
+        raw_w = rain_data["mean_raw_mm"][mask] * (3600.0 / rain_data["dt_rain_sec"])
         cum_w = rain_data["cum_raw_mm"][mask]
 
         if len(t_h_w) > 0:
@@ -778,7 +778,7 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
                 width=dt_h * 0.85,
                 color="#7FBFFF",
                 alpha=0.65,
-                label="Brute (mm)",
+                label="Brute (mm/h)",
                 zorder=2,
             )
             ax_c.plot(
@@ -796,7 +796,7 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
                 max_t_h = max(1.0, float(t_h_w[-1]))
 
     (line_net_bar,) = ax_h.plot(
-        [], [], color="#1f77b4", linewidth=1.2, drawstyle="steps-post", label="Nette (mm)", zorder=3
+        [], [], color="#1f77b4", linewidth=1.2, drawstyle="steps-post", label="Nette (mm/h)", zorder=3
     )
     (line_cum_net,) = ax_c.plot(
         [], [], color="#d62728", linewidth=1.3, label="Cumul net", zorder=5
@@ -807,7 +807,7 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
     ax_h.set_ylim(0.0, max_raw_bar)
     ax_c.set_ylim(0.0, max_cum)
     ax_h.set_xlabel("Temps (h)", fontsize=6, labelpad=1)
-    ax_h.set_ylabel("mm/pas", fontsize=6, labelpad=1)
+    ax_h.set_ylabel("Intensite (mm/h)", fontsize=6, labelpad=1)
     ax_c.set_ylabel("Cumul (mm)", fontsize=6, labelpad=1)
     ax_h.tick_params(labelsize=6, length=2, pad=1)
     ax_c.tick_params(labelsize=6, length=2, pad=1)
@@ -1151,6 +1151,7 @@ def main():
                 needed_vars.append(v_idx)
 
         prev_acc_vals = None
+        prev_t_sec = None
         hyeto_t_h = []
         hyeto_inst_net = []
         hyeto_cum_net = []
@@ -1171,11 +1172,14 @@ def main():
                 step_sub_grid = None
                 if runoff_idx is not None:
                     acc_node = vals_by_var[runoff_idx] * 1000.0
-                    if prev_acc_vals is None:
+                    if prev_acc_vals is None or prev_t_sec is None:
                         step_node = np.zeros_like(acc_node)
+                        dt_sec = 900.0
                     else:
                         step_node = np.maximum(0.0, acc_node - prev_acc_vals)
+                        dt_sec = max(float(t_sec - prev_t_sec), 1.0)
                     prev_acc_vals = acc_node.copy()
+                    prev_t_sec = t_sec
 
                     acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
                     step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
@@ -1187,7 +1191,8 @@ def main():
                     step_sub_grid[valid_sub] = np.where(step_elem <= 0.1, np.nan, step_elem)
 
                     hyeto_t_h.append(t_hours)
-                    hyeto_inst_net.append(float(step_elem.mean()) if len(step_elem) else 0.0)
+                    net_mmh = (float(step_elem.mean()) * 3600.0 / dt_sec) if len(step_elem) else 0.0
+                    hyeto_inst_net.append(net_mmh)
                     hyeto_cum_net.append(float(acc_elem.mean()) if len(acc_elem) else 0.0)
 
                 rain_sub_grid = None
