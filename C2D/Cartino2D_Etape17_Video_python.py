@@ -620,7 +620,7 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, title, cm
 
 def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
-    has_runoff=False, inset_shape=None
+    runoff_inset_mode=None, inset_shape=None
 ):
     """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
@@ -736,41 +736,26 @@ def init_template_canvas(
 
     fig.subplots_adjust(left=0.02, right=right_margin, top=0.90, bottom=0.03)
 
-    insets = None
-    if has_runoff and inset_shape is not None:
+    inset_im = None
+    if runoff_inset_mode in ("acc", "inst") and inset_shape is not None:
         cmap_turbo = plt.get_cmap("turbo").copy()
         cmap_turbo.set_bad((0.0, 0.0, 0.0, 0.0))
 
-        # Bottom-right: ACC RUNOFF (below legend)
         br_x = right_margin + 0.015
-        br_w = max(0.10, 1.0 - right_margin - 0.075)
-        im_acc = _add_runoff_inset(
+        br_w = max(0.09, 1.0 - right_margin - 0.105)
+        inset_title = "ACC RUNOFF (mm)" if runoff_inset_mode == "acc" else "RUNOFF (mm/pas)"
+        inset_im = _add_runoff_inset(
             fig,
-            pos=[br_x, 0.04, br_w, 0.25],
-            cax_pos=[br_x + br_w + 0.008, 0.04, 0.012, 0.25],
+            pos=[br_x, 0.04, br_w, 0.28],
+            cax_pos=[br_x + br_w + 0.008, 0.04, 0.012, 0.28],
             bounds=bounds,
             grid_shape=inset_shape,
             polygons=polygons,
-            title="ACC RUNOFF",
+            title=inset_title,
             cmap_turbo=cmap_turbo,
         )
 
-        # Bottom-center: RUNOFF (t - (t-1))
-        center_x = (0.02 + right_margin) / 2.0
-        bc_w = 0.19
-        im_inst = _add_runoff_inset(
-            fig,
-            pos=[center_x - bc_w / 2.0, 0.045, bc_w, 0.20],
-            cax_pos=[center_x + bc_w / 2.0 + 0.006, 0.045, 0.011, 0.20],
-            bounds=bounds,
-            grid_shape=inset_shape,
-            polygons=polygons,
-            title="RUNOFF (pas)",
-            cmap_turbo=cmap_turbo,
-        )
-        insets = {"acc": im_acc, "inst": im_inst}
-
-    return fig, im, scatter_pairs, time_text, insets
+    return fig, im, scatter_pairs, time_text, inset_im
 
 
 def main():
@@ -851,13 +836,19 @@ def main():
         if runoff_idx is not None:
             needed_vars.append(runoff_idx)
 
-        for tpl_name, tpl_cfg in cfg["templates"].items():
+        for tpl_idx, (tpl_name, tpl_cfg) in enumerate(cfg["templates"].items()):
             v_idx = match_variable_index(header["var_names"], tpl_cfg.get("dataset"))
             qml_path = tpl_cfg.get("qml")
             style_info = parse_qml_colormap(qml_path) if qml_path else None
             frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
             os.makedirs(frames_dir, exist_ok=True)
-            fig, im, scatter_pairs, time_text, insets = init_template_canvas(
+            inset_mode = None
+            if runoff_idx is not None:
+                if tpl_idx == 0:
+                    inset_mode = "acc"
+                elif tpl_idx == 1:
+                    inset_mode = "inst"
+            fig, im, scatter_pairs, time_text, inset_im = init_template_canvas(
                 bounds=bounds,
                 grid_shape=tri_idx.shape,
                 polygons=polygons,
@@ -865,7 +856,7 @@ def main():
                 temporal_layers=temporal_layers,
                 titre_evt=titre_evt,
                 dpi=dpi,
-                has_runoff=(runoff_idx is not None),
+                runoff_inset_mode=inset_mode,
                 inset_shape=inset_shape,
             )
             ds_low = (tpl_cfg.get("dataset") or "").lower()
@@ -886,7 +877,8 @@ def main():
                 "im": im,
                 "scatter_pairs": scatter_pairs,
                 "time_text": time_text,
-                "insets": insets,
+                "inset_mode": inset_mode,
+                "inset_im": inset_im,
             }
             if v_idx not in needed_vars:
                 needed_vars.append(v_idx)
@@ -906,10 +898,10 @@ def main():
 
                 acc_sub_grid = None
                 inst_sub_grid = None
-                acc_vmax = 1e-3
-                inst_vmax = 1e-4
+                acc_vmax = 0.1
+                inst_vmax = 0.01
                 if runoff_idx is not None:
-                    acc_node = vals_by_var[runoff_idx]
+                    acc_node = vals_by_var[runoff_idx] * 1000.0
                     inst_node = (
                         np.zeros_like(acc_node)
                         if prev_acc_vals is None
@@ -921,14 +913,14 @@ def main():
                     inst_elem = inst_node[ikle].mean(axis=1)[valid_tris_sub]
 
                     acc_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 1e-5, np.nan, acc_elem)
+                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 0.01, np.nan, acc_elem)
                     if np.any(np.isfinite(acc_sub_grid)):
-                        acc_vmax = max(1e-4, float(np.nanmax(acc_sub_grid)))
+                        acc_vmax = max(0.1, float(np.nanmax(acc_sub_grid)))
 
                     inst_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    inst_sub_grid[valid_sub] = np.where(inst_elem <= 1e-6, np.nan, inst_elem)
+                    inst_sub_grid[valid_sub] = np.where(inst_elem <= 0.001, np.nan, inst_elem)
                     if np.any(np.isfinite(inst_sub_grid)):
-                        inst_vmax = max(1e-5, float(np.nanmax(inst_sub_grid)))
+                        inst_vmax = max(0.01, float(np.nanmax(inst_sub_grid)))
 
                 for tpl_name, spec in tpl_specs.items():
                     node_vals = vals_by_var[spec["var_idx"]]
@@ -956,11 +948,13 @@ def main():
                             sc_sec.set_offsets(pts_dict["secondary"])
                     spec["time_text"].set_text(dt_str)
 
-                    if spec["insets"] is not None and acc_sub_grid is not None:
-                        spec["insets"]["acc"].set_data(acc_sub_grid)
-                        spec["insets"]["acc"].set_clim(0.0, acc_vmax)
-                        spec["insets"]["inst"].set_data(inst_sub_grid)
-                        spec["insets"]["inst"].set_clim(0.0, inst_vmax)
+                    if spec["inset_im"] is not None and acc_sub_grid is not None:
+                        if spec["inset_mode"] == "acc":
+                            spec["inset_im"].set_data(acc_sub_grid)
+                            spec["inset_im"].set_clim(0.0, acc_vmax)
+                        else:
+                            spec["inset_im"].set_data(inst_sub_grid)
+                            spec["inset_im"].set_clim(0.0, inst_vmax)
 
                     out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
                     spec["fig"].savefig(out_png, dpi=dpi)
