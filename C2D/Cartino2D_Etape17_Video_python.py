@@ -477,8 +477,70 @@ def split_layer_points(layer_item, current_dt):
     return {"primary": pts, "secondary": empty}
 
 
+def load_point_coords(path):
+    """Load point coordinates (N, 2) from .shp or .gpkg via geopandas, pyshp, or ogr."""
+    if not path:
+        return np.empty((0, 2), dtype=np.float64)
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Couche points introuvable : {path}")
+
+    try:
+        import geopandas as gpd
+
+        gdf = gpd.read_file(path)
+        pts = []
+        for geom in gdf.geometry:
+            if geom is None or geom.is_empty:
+                continue
+            pt = geom if geom.geom_type == "Point" else geom.representative_point()
+            pts.append((pt.x, pt.y))
+        return np.asarray(pts, dtype=np.float64) if pts else np.empty((0, 2), dtype=np.float64)
+    except ImportError:
+        pass
+
+    try:
+        import shapefile
+
+        if path.lower().endswith(".shp"):
+            sf = shapefile.Reader(path)
+            pts = [sr.points[0][:2] for sr in sf.shapes() if sr.points]
+            return np.asarray(pts, dtype=np.float64) if pts else np.empty((0, 2), dtype=np.float64)
+    except ImportError:
+        pass
+
+    from osgeo import ogr
+
+    ds = ogr.Open(path)
+    if ds is None:
+        raise RuntimeError(f"Impossible d'ouvrir la couche points : {path}")
+    lyr = ds.GetLayer(0)
+    pts = []
+    for feat in lyr:
+        geom = feat.GetGeometryRef()
+        if geom is None:
+            continue
+        pt = geom.Centroid()
+        pts.append((pt.GetX(), pt.GetY()))
+    return np.asarray(pts, dtype=np.float64) if pts else np.empty((0, 2), dtype=np.float64)
+
+
+def build_oh_mask(xx_valid, yy_valid, oh_pts, buf_m):
+    """Return boolean mask on valid pixels within buf_m of any OuvHydrau point."""
+    if len(oh_pts) == 0 or buf_m <= 0:
+        return np.zeros(len(xx_valid), dtype=bool)
+    r2 = float(buf_m) ** 2
+    mask = np.zeros(len(xx_valid), dtype=bool)
+    chunk = 250
+    for i in range(0, len(oh_pts), chunk):
+        pts_c = oh_pts[i : i + chunk]
+        dx = xx_valid[:, None] - pts_c[None, :, 0]
+        dy = yy_valid[:, None] - pts_c[None, :, 1]
+        mask |= np.any((dx * dx + dy * dy) <= r2, axis=1)
+    return mask
+
+
 def build_grid_lookup(tri, bounds, polygons=None, max_dim=1200):
-    """Precompute pixel-to-triangle lookup and valid-zone mask once."""
+    """Precompute pixel-to-triangle lookup, valid-zone mask, and pixel coords."""
     xmin, xmax, ymin, ymax = bounds
     dx = max(xmax - xmin, 1.0)
     dy = max(ymax - ymin, 1.0)
@@ -495,7 +557,7 @@ def build_grid_lookup(tri, bounds, polygons=None, max_dim=1200):
     tri_idx = tri.get_trifinder()(xx, yy)
     in_zone = build_zone_mask(polygons, xx, yy)
     valid_mask = (tri_idx >= 0) & in_zone
-    return tri_idx, valid_mask
+    return tri_idx, valid_mask, xx[valid_mask], yy[valid_mask]
 
 
 def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
@@ -523,8 +585,42 @@ def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
     )
 
 
+def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, title, cmap_turbo):
+    """Create a compact inset map with turbo colormap and colorbar."""
+    xmin, xmax, ymin, ymax = bounds
+    ax_in = fig.add_axes(pos)
+    ax_in.set_facecolor((1.0, 1.0, 1.0, 0.92))
+    im_in = ax_in.imshow(
+        np.full(grid_shape, np.nan, dtype=np.float32),
+        origin="lower",
+        extent=[xmin, xmax, ymin, ymax],
+        cmap=cmap_turbo,
+        vmin=0.0,
+        vmax=1e-3,
+        interpolation="nearest",
+        zorder=2,
+    )
+    for ext, _ in polygons or []:
+        ax_in.plot(ext[:, 0], ext[:, 1], color="#555555", linewidth=0.5, zorder=3)
+    ax_in.set_xlim(xmin, xmax)
+    ax_in.set_ylim(ymin, ymax)
+    ax_in.set_aspect("equal", adjustable="box")
+    ax_in.set_xticks([])
+    ax_in.set_yticks([])
+    ax_in.set_title(title, fontsize=8, fontweight="bold", pad=2)
+    for spine in ax_in.spines.values():
+        spine.set_edgecolor("#888888")
+        spine.set_linewidth(0.7)
+
+    cax = fig.add_axes(cax_pos)
+    cb = fig.colorbar(im_in, cax=cax)
+    cb.ax.tick_params(labelsize=6, length=2, pad=1)
+    return im_in
+
+
 def init_template_canvas(
-    bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi
+    bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
+    has_runoff=False, inset_shape=None
 ):
     """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
@@ -639,7 +735,42 @@ def init_template_canvas(
         )
 
     fig.subplots_adjust(left=0.02, right=right_margin, top=0.90, bottom=0.03)
-    return fig, im, scatter_pairs, time_text
+
+    insets = None
+    if has_runoff and inset_shape is not None:
+        cmap_turbo = plt.get_cmap("turbo").copy()
+        cmap_turbo.set_bad((0.0, 0.0, 0.0, 0.0))
+
+        # Bottom-right: ACC RUNOFF (below legend)
+        br_x = right_margin + 0.015
+        br_w = max(0.10, 1.0 - right_margin - 0.075)
+        im_acc = _add_runoff_inset(
+            fig,
+            pos=[br_x, 0.04, br_w, 0.25],
+            cax_pos=[br_x + br_w + 0.008, 0.04, 0.012, 0.25],
+            bounds=bounds,
+            grid_shape=inset_shape,
+            polygons=polygons,
+            title="ACC RUNOFF",
+            cmap_turbo=cmap_turbo,
+        )
+
+        # Bottom-center: RUNOFF (t - (t-1))
+        center_x = (0.02 + right_margin) / 2.0
+        bc_w = 0.19
+        im_inst = _add_runoff_inset(
+            fig,
+            pos=[center_x - bc_w / 2.0, 0.045, bc_w, 0.20],
+            cax_pos=[center_x + bc_w / 2.0 + 0.006, 0.045, 0.011, 0.20],
+            bounds=bounds,
+            grid_shape=inset_shape,
+            polygons=polygons,
+            title="RUNOFF (pas)",
+            cmap_turbo=cmap_turbo,
+        )
+        insets = {"acc": im_acc, "inst": im_inst}
+
+    return fig, im, scatter_pairs, time_text, insets
 
 
 def main():
@@ -658,6 +789,11 @@ def main():
     polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
     if polygons:
         print(f"[Python] Zone valide chargee ({len(polygons)} polygone(s))", flush=True)
+
+    oh_pts = load_point_coords(cfg.get("ouv_hydrau_file"))
+    oh_buf_m = float(cfg.get("ouv_hydrau_buf_m", 15.0))
+    if len(oh_pts) > 0:
+        print(f"[Python] Ouvrages hydrauliques : {len(oh_pts)} pts (buffer {oh_buf_m} m)", flush=True)
 
     temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"))
 
@@ -685,20 +821,43 @@ def main():
                 float(header["y"].max()),
             )
 
-        tri_idx, valid_mask = build_grid_lookup(
+        tri_idx, valid_mask, xx_valid, yy_valid = build_grid_lookup(
             tri, bounds, polygons=polygons, max_dim=1200
         )
         valid_tris = tri_idx[valid_mask]
+        oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
+
+        runoff_idx = None
+        if cfg.get("show_runoff_inset", False):
+            try:
+                runoff_idx = match_variable_index(
+                    header["var_names"], cfg.get("runoff_var", "ACC RUNOFF")
+                )
+                print(
+                    f"[Python] Encarts pluie -> variable '{header['var_names'][runoff_idx]}'",
+                    flush=True,
+                )
+            except KeyError as exc:
+                print(f"[Python] Avertissement encarts pluie desactives : {exc}", flush=True)
+
+        sub_step = max(1, tri_idx.shape[0] // 220)
+        tri_sub = tri_idx[::sub_step, ::sub_step]
+        valid_sub = valid_mask[::sub_step, ::sub_step]
+        valid_tris_sub = tri_sub[valid_sub]
+        inset_shape = tri_sub.shape
 
         tpl_specs = {}
         needed_vars = []
+        if runoff_idx is not None:
+            needed_vars.append(runoff_idx)
+
         for tpl_name, tpl_cfg in cfg["templates"].items():
             v_idx = match_variable_index(header["var_names"], tpl_cfg.get("dataset"))
             qml_path = tpl_cfg.get("qml")
             style_info = parse_qml_colormap(qml_path) if qml_path else None
             frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
             os.makedirs(frames_dir, exist_ok=True)
-            fig, im, scatter_pairs, time_text = init_template_canvas(
+            fig, im, scatter_pairs, time_text, insets = init_template_canvas(
                 bounds=bounds,
                 grid_shape=tri_idx.shape,
                 polygons=polygons,
@@ -706,6 +865,12 @@ def main():
                 temporal_layers=temporal_layers,
                 titre_evt=titre_evt,
                 dpi=dpi,
+                has_runoff=(runoff_idx is not None),
+                inset_shape=inset_shape,
+            )
+            ds_low = (tpl_cfg.get("dataset") or "").lower()
+            apply_oh = np.any(oh_mask) and (
+                "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
             )
             print(
                 f"[Python] Template '{tpl_name}' -> variable '{header['var_names'][v_idx]}'",
@@ -714,14 +879,19 @@ def main():
             tpl_specs[tpl_name] = {
                 "var_idx": v_idx,
                 "min_visible": style_info["min_visible"] if style_info else -np.inf,
+                "apply_oh": apply_oh,
+                "base_oh": None,
                 "frames_dir": frames_dir,
                 "fig": fig,
                 "im": im,
                 "scatter_pairs": scatter_pairs,
                 "time_text": time_text,
+                "insets": insets,
             }
-            needed_vars.append(v_idx)
+            if v_idx not in needed_vars:
+                needed_vars.append(v_idx)
 
+        prev_acc_vals = None
         try:
             for idx, (t_sec, vals_by_var) in enumerate(
                 iter_serafin_frames(fh, header, needed_vars, max_frames=max_frames),
@@ -734,6 +904,32 @@ def main():
                     for l_item in temporal_layers
                 ]
 
+                acc_sub_grid = None
+                inst_sub_grid = None
+                acc_vmax = 1e-3
+                inst_vmax = 1e-4
+                if runoff_idx is not None:
+                    acc_node = vals_by_var[runoff_idx]
+                    inst_node = (
+                        np.zeros_like(acc_node)
+                        if prev_acc_vals is None
+                        else np.maximum(0.0, acc_node - prev_acc_vals)
+                    )
+                    prev_acc_vals = acc_node.copy()
+
+                    acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
+                    inst_elem = inst_node[ikle].mean(axis=1)[valid_tris_sub]
+
+                    acc_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
+                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 1e-5, np.nan, acc_elem)
+                    if np.any(np.isfinite(acc_sub_grid)):
+                        acc_vmax = max(1e-4, float(np.nanmax(acc_sub_grid)))
+
+                    inst_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
+                    inst_sub_grid[valid_sub] = np.where(inst_elem <= 1e-6, np.nan, inst_elem)
+                    if np.any(np.isfinite(inst_sub_grid)):
+                        inst_vmax = max(1e-5, float(np.nanmax(inst_sub_grid)))
+
                 for tpl_name, spec in tpl_specs.items():
                     node_vals = vals_by_var[spec["var_idx"]]
                     if idx == 1:
@@ -744,6 +940,12 @@ def main():
                     elem_vals = node_vals[ikle].mean(axis=1)
                     grid = np.full(tri_idx.shape, np.nan, dtype=np.float32)
                     sampled = elem_vals[valid_tris]
+
+                    if spec["apply_oh"]:
+                        if spec["base_oh"] is None:
+                            spec["base_oh"] = sampled[oh_mask].copy()
+                        sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])
+
                     sampled = np.where(sampled <= spec["min_visible"], np.nan, sampled)
                     grid[valid_mask] = sampled
 
@@ -753,6 +955,12 @@ def main():
                         if sc_sec is not None:
                             sc_sec.set_offsets(pts_dict["secondary"])
                     spec["time_text"].set_text(dt_str)
+
+                    if spec["insets"] is not None and acc_sub_grid is not None:
+                        spec["insets"]["acc"].set_data(acc_sub_grid)
+                        spec["insets"]["acc"].set_clim(0.0, acc_vmax)
+                        spec["insets"]["inst"].set_data(inst_sub_grid)
+                        spec["insets"]["inst"].set_clim(0.0, inst_vmax)
 
                     out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
                     spec["fig"].savefig(out_png, dpi=dpi)

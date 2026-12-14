@@ -14,6 +14,15 @@ out_dir  <- "D:/Cartino2D/MonCalcul/video_out"
 # NULL = recherche auto de Step_Cartino2d_2_Valid_Calcul.gpkg/.shp pres du .res
 valid_zone_file <- NULL
 
+# Ouvrages hydrauliques (anti-trous Option B : H(t) - H(0) dans les buffers)
+# NULL = recherche auto de OuvHydrau_PtDebFin.shp/.gpkg pres du .res
+ouv_hydrau_file  <- NULL
+ouv_hydrau_buf_m <- 15
+
+# Encarts pluie/ruissellement (colormap turbo) : ACC RUNOFF + RUNOFF (t - (t-1))
+show_runoff_inset <- TRUE
+runoff_var        <- "ACC RUNOFF"
+
 # Moteur de rendu :
 # - "python" : Python pur (numpy + matplotlib, sans QGIS, rapide)
 # - "pyqgis" : QGIS headless avec template .qpt
@@ -300,18 +309,18 @@ run_ffmpeg_video <- function(ffmpeg_bin, out_dir_path, template_names, fps_val, 
 # EXECUTION PRINCIPALE
 # ------------------------------------------------------------------------------
 
-detect_valid_zone <- function(user_zone = NULL, res_path = NULL) {
-  if (!is.null(user_zone) && nzchar(user_zone)) {
-    if (!file.exists(user_zone)) {
-      stop("valid_zone_file introuvable : ", user_zone)
+detect_nearby_vector <- function(user_file = NULL, res_path = NULL, candidates = character(0), label = "fichier") {
+  if (!is.null(user_file) && nzchar(user_file)) {
+    if (!file.exists(user_file)) {
+      stop(label, " introuvable : ", user_file)
     }
-    return(normalizePath(user_zone, winslash = "/"))
+    return(normalizePath(user_file, winslash = "/"))
   }
   if (!is.null(res_path)) {
     res_dir <- dirname(res_path)
     search_dirs <- unique(c(res_dir, dirname(res_dir)))
     for (d in search_dirs) {
-      for (fname in c("Step_Cartino2d_2_Valid_Calcul.gpkg", "Step_Cartino2d_2_Valid_Calcul.shp")) {
+      for (fname in candidates) {
         cand <- file.path(d, fname)
         if (file.exists(cand)) {
           return(normalizePath(cand, winslash = "/"))
@@ -333,7 +342,16 @@ executer_etape_video <- function() {
   script_dir  <- get_script_dir()
   ffmpeg_bin  <- detect_ffmpeg(ffmpeg_exe)
   telfile_cmd <- detect_run_telfile(run_telfile_cmd)
-  zone_path   <- detect_valid_zone(valid_zone_file, res_file)
+  zone_path   <- detect_nearby_vector(
+    valid_zone_file, res_file,
+    c("Step_Cartino2d_2_Valid_Calcul.gpkg", "Step_Cartino2d_2_Valid_Calcul.shp"),
+    "valid_zone_file"
+  )
+  oh_path     <- detect_nearby_vector(
+    ouv_hydrau_file, res_file,
+    c("OuvHydrau_PtDebFin.shp", "OuvHydrau_PtDebFin.gpkg"),
+    "ouv_hydrau_file"
+  )
   py_bin      <- if (identical(moteur_rendu, "python") || isTRUE(do_alter)) {
     tryCatch(detect_python(python_exe), error = function(e) NULL)
   } else {
@@ -357,6 +375,10 @@ executer_etape_video <- function() {
     res_file            = normalizePath(res_to_render, winslash = "/"),
     out_dir             = normalizePath(out_dir, winslash = "/"),
     valid_zone_file     = zone_path,
+    ouv_hydrau_file     = oh_path,
+    ouv_hydrau_buf_m    = as.numeric(ouv_hydrau_buf_m),
+    show_runoff_inset   = isTRUE(show_runoff_inset),
+    runoff_var          = runoff_var,
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
