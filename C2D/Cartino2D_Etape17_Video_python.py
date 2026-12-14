@@ -585,6 +585,71 @@ def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
     )
 
 
+def load_spatial_rain_txt(path):
+    """Parse Cartino2D '#Pluie spatialisee' .txt file into coords and intensity series."""
+    if not path:
+        return None
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Fichier pluie spatialisee introuvable : {path}")
+
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        lines = [ln.strip() for ln in fh if ln.strip() and not ln.strip().startswith("#")]
+
+    if len(lines) < 3:
+        raise ValueError(f"Fichier pluie trop court : {path}")
+
+    parts0 = [p.strip() for p in lines[0].split(",")]
+    n_pts = int(parts0[0])
+    n_steps = int(parts0[1])
+
+    coords = []
+    for i in range(1, 1 + n_pts):
+        x_str, y_str = lines[i].split(",")[:2]
+        coords.append((float(x_str), float(y_str)))
+    coords_arr = np.asarray(coords, dtype=np.float64)
+
+    t_list = []
+    rr_rows = []
+    for ln in lines[1 + n_pts :]:
+        vals = [float(v.strip()) for v in ln.split(",") if v.strip()]
+        if len(vals) >= 1 + n_pts:
+            t_list.append(vals[0])
+            rr_rows.append(vals[1 : 1 + n_pts])
+
+    t_sec = np.asarray(t_list, dtype=np.float64)
+    rr_mm = np.asarray(rr_rows, dtype=np.float64)
+    dt_rain_sec = float(np.median(np.diff(t_sec))) if len(t_sec) > 1 else 900.0
+    if dt_rain_sec <= 0:
+        dt_rain_sec = 900.0
+
+    mean_raw_mm = rr_mm.mean(axis=1)
+    cum_raw_mm = np.cumsum(mean_raw_mm)
+    int_mmh = rr_mm * (3600.0 / dt_rain_sec)
+    return {
+        "n_pts": n_pts,
+        "n_steps": len(t_sec),
+        "coords": coords_arr,
+        "t_sec": t_sec,
+        "dt_rain_sec": dt_rain_sec,
+        "rr_mm": rr_mm,
+        "mean_raw_mm": mean_raw_mm,
+        "cum_raw_mm": cum_raw_mm,
+        "int_mmh": int_mmh,
+    }
+
+
+def build_rain_cell_lookup(rain_coords, bounds, inset_shape):
+    """Precompute nearest rainfall grid point index for each inset pixel."""
+    xmin, xmax, ymin, ymax = bounds
+    ny, nx = inset_shape
+    xs = np.linspace(xmin, xmax, nx)
+    ys = np.linspace(ymin, ymax, ny)
+    xx, yy = np.meshgrid(xs, ys)
+    dx = xx[..., None] - rain_coords[None, None, :, 0]
+    dy = yy[..., None] - rain_coords[None, None, :, 1]
+    return np.argmin(dx * dx + dy * dy, axis=2)
+
+
 def build_meteo_france_style(mode):
     """Build discrete Meteo-France (ANTILOPE/COMEPHORE) cmap and BoundaryNorm."""
     if mode == "acc":
@@ -595,6 +660,14 @@ def build_meteo_france_style(mode):
         ]
         min_visible = 1.0
         title = "ACC RUNOFF (mm)"
+    elif mode == "runoff_step":
+        bounds = [0.1, 0.5, 1, 2, 5, 10, 15, 20, 30, 40, 50]
+        colors = [
+            "#C6E2FF", "#7FBFFF", "#3385FF", "#66CC66", "#1A9850",
+            "#FFFF00", "#FFA500", "#FF4500", "#CC0000", "#990099",
+        ]
+        min_visible = 0.1
+        title = "RUNOFF (mm/pas)"
     else:
         bounds = [0.1, 0.5, 1, 2, 4, 7, 12, 20, 35, 60, 100, 150]
         colors = [
@@ -602,7 +675,7 @@ def build_meteo_france_style(mode):
             "#FFFF00", "#FFA500", "#FF4500", "#CC0000", "#990099",
         ]
         min_visible = 0.1
-        title = "RUNOFF (mm/h)"
+        title = "Pluie brute (mm/h)"
 
     cmap = mcolors.ListedColormap(colors)
     cmap.set_under((0.0, 0.0, 0.0, 0.0))
@@ -658,9 +731,87 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, mf_style)
     return im_in
 
 
+def _add_hyeto_inset(fig, pos, rain_data):
+    """Create middle-right animated hyetograph (raw/net rain + cumulated curves)."""
+    ax_h = fig.add_axes(pos)
+    ax_h.set_facecolor("white")
+    ax_c = ax_h.twinx()
+
+    max_raw_bar = 1.0
+    max_cum = 10.0
+    max_t_h = 1.0
+
+    if rain_data is not None and len(rain_data["t_sec"]) > 0:
+        t_h = rain_data["t_sec"] / 3600.0
+        dt_h = rain_data["dt_rain_sec"] / 3600.0
+        ax_h.bar(
+            t_h,
+            rain_data["mean_raw_mm"],
+            width=dt_h * 0.85,
+            color="#7FBFFF",
+            alpha=0.65,
+            label="Brute (mm)",
+            zorder=2,
+        )
+        ax_c.plot(
+            t_h,
+            rain_data["cum_raw_mm"],
+            color="#222222",
+            linestyle="--",
+            linewidth=1.1,
+            label="Cumul brut",
+            zorder=4,
+        )
+        max_raw_bar = max(1.0, float(rain_data["mean_raw_mm"].max()) * 1.2)
+        max_cum = max(5.0, float(rain_data["cum_raw_mm"].max()) * 1.15)
+        max_t_h = max(1.0, float(t_h[-1]))
+
+    (line_net_bar,) = ax_h.plot(
+        [], [], color="#1f77b4", linewidth=1.2, drawstyle="steps-post", label="Nette (mm)", zorder=3
+    )
+    (line_cum_net,) = ax_c.plot(
+        [], [], color="#d62728", linewidth=1.3, label="Cumul net", zorder=5
+    )
+    cursor = ax_h.axvline(0.0, color="#000000", linewidth=0.9, linestyle=":", zorder=6)
+
+    ax_h.set_xlim(0.0, max_t_h)
+    ax_h.set_ylim(0.0, max_raw_bar)
+    ax_c.set_ylim(0.0, max_cum)
+    ax_h.set_xlabel("Temps (h)", fontsize=6, labelpad=1)
+    ax_h.set_ylabel("mm/pas", fontsize=6, labelpad=1)
+    ax_c.set_ylabel("Cumul (mm)", fontsize=6, labelpad=1)
+    ax_h.tick_params(labelsize=6, length=2, pad=1)
+    ax_c.tick_params(labelsize=6, length=2, pad=1)
+    ax_h.set_title("Hyetogramme (Brut vs Net)", fontsize=7.5, fontweight="bold", pad=2)
+    ax_h.grid(True, linestyle=":", alpha=0.4, linewidth=0.5)
+
+    h1, l1 = ax_h.get_legend_handles_labels()
+    h2, l2 = ax_c.get_legend_handles_labels()
+    ax_h.legend(
+        h1 + h2,
+        l1 + l2,
+        loc="upper left",
+        fontsize=5.2,
+        ncol=2,
+        frameon=True,
+        framealpha=0.8,
+        borderpad=0.2,
+        handlelength=1.2,
+    )
+
+    return {
+        "ax_h": ax_h,
+        "ax_c": ax_c,
+        "line_net": line_net_bar,
+        "line_cum_net": line_cum_net,
+        "cursor": cursor,
+        "fixed_t_max": rain_data is not None,
+    }
+
+
 def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
-    runoff_inset_mode=None, inset_shape=None
+    bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None
 ):
     """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
@@ -776,22 +927,43 @@ def init_template_canvas(
 
     fig.subplots_adjust(left=0.02, right=right_margin, top=0.90, bottom=0.03)
 
-    inset_im = None
-    if runoff_inset_mode in ("acc", "inst") and inset_shape is not None:
-        mf_style = build_meteo_france_style(runoff_inset_mode)
-        br_x = right_margin + 0.015
-        br_w = max(0.09, 1.0 - right_margin - 0.105)
-        inset_im = _add_runoff_inset(
+    bottom_im = None
+    middle_im = None
+    hyeto_obj = None
+    br_x = right_margin + 0.015
+    br_w = max(0.09, 1.0 - right_margin - 0.105)
+
+    if bottom_mode in ("acc", "runoff_step") and inset_shape is not None:
+        mf_style = build_meteo_france_style(bottom_mode)
+        bottom_im = _add_runoff_inset(
             fig,
-            pos=[br_x, 0.04, br_w, 0.28],
-            cax_pos=[br_x + br_w + 0.008, 0.04, 0.012, 0.28],
+            pos=[br_x, 0.04, br_w, 0.25],
+            cax_pos=[br_x + br_w + 0.008, 0.04, 0.012, 0.25],
             bounds=bounds,
             grid_shape=inset_shape,
             polygons=polygons,
             mf_style=mf_style,
         )
 
-    return fig, im, scatter_pairs, time_text, inset_im
+    if middle_mode == "hyeto":
+        hyeto_obj = _add_hyeto_inset(
+            fig,
+            pos=[br_x + 0.025, 0.34, max(0.08, 1.0 - br_x - 0.075), 0.21],
+            rain_data=rain_data,
+        )
+    elif middle_mode == "rain_inst" and inset_shape is not None:
+        mf_rain = build_meteo_france_style("rain_inst")
+        middle_im = _add_runoff_inset(
+            fig,
+            pos=[br_x, 0.33, br_w, 0.24],
+            cax_pos=[br_x + br_w + 0.008, 0.33, 0.012, 0.24],
+            bounds=bounds,
+            grid_shape=inset_shape,
+            polygons=polygons,
+            mf_style=mf_rain,
+        )
+
+    return fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj
 
 
 def main():
@@ -817,6 +989,12 @@ def main():
         print(f"[Python] Ouvrages hydrauliques : {len(oh_pts)} pts (buffer {oh_buf_m} m)", flush=True)
 
     temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"))
+    rain_data = load_spatial_rain_txt(cfg.get("pluie_file"))
+    if rain_data is not None:
+        print(
+            f"[Python] Pluie spatialisee chargee : {rain_data['n_pts']} pts, {rain_data['n_steps']} pas (dt={rain_data['dt_rain_sec']:.0f}s)",
+            flush=True,
+        )
 
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
@@ -866,6 +1044,11 @@ def main():
         valid_sub = valid_mask[::sub_step, ::sub_step]
         valid_tris_sub = tri_sub[valid_sub]
         inset_shape = tri_sub.shape
+        rain_cell_idx = (
+            build_rain_cell_lookup(rain_data["coords"], bounds, inset_shape)
+            if rain_data is not None
+            else None
+        )
 
         tpl_specs = {}
         needed_vars = []
@@ -878,13 +1061,23 @@ def main():
             style_info = parse_qml_colormap(qml_path) if qml_path else None
             frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
             os.makedirs(frames_dir, exist_ok=True)
-            inset_mode = None
+            bottom_mode = None
+            middle_mode = None
             if runoff_idx is not None:
                 if tpl_idx == 0:
-                    inset_mode = "acc"
+                    bottom_mode = "acc"
+                    middle_mode = "hyeto"
                 elif tpl_idx == 1:
-                    inset_mode = "inst"
-            fig, im, scatter_pairs, time_text, inset_im = init_template_canvas(
+                    bottom_mode = "runoff_step"
+                    if rain_data is not None:
+                        middle_mode = "rain_inst"
+            elif rain_data is not None:
+                if tpl_idx == 0:
+                    middle_mode = "hyeto"
+                elif tpl_idx == 1:
+                    middle_mode = "rain_inst"
+
+            fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj = init_template_canvas(
                 bounds=bounds,
                 grid_shape=tri_idx.shape,
                 polygons=polygons,
@@ -892,8 +1085,10 @@ def main():
                 temporal_layers=temporal_layers,
                 titre_evt=titre_evt,
                 dpi=dpi,
-                runoff_inset_mode=inset_mode,
+                bottom_mode=bottom_mode,
+                middle_mode=middle_mode,
                 inset_shape=inset_shape,
+                rain_data=rain_data,
             )
             ds_low = (tpl_cfg.get("dataset") or "").lower()
             apply_oh = np.any(oh_mask) and (
@@ -913,14 +1108,19 @@ def main():
                 "im": im,
                 "scatter_pairs": scatter_pairs,
                 "time_text": time_text,
-                "inset_mode": inset_mode,
-                "inset_im": inset_im,
+                "bottom_mode": bottom_mode,
+                "bottom_im": bottom_im,
+                "middle_mode": middle_mode,
+                "middle_im": middle_im,
+                "hyeto_obj": hyeto_obj,
             }
             if v_idx not in needed_vars:
                 needed_vars.append(v_idx)
 
         prev_acc_vals = None
-        prev_t_sec = None
+        hyeto_t_h = []
+        hyeto_inst_net = []
+        hyeto_cum_net = []
         try:
             for idx, (t_sec, vals_by_var) in enumerate(
                 iter_serafin_frames(fh, header, needed_vars, max_frames=max_frames),
@@ -928,31 +1128,41 @@ def main():
             ):
                 current_dt = t0_dt + timedelta(seconds=t_sec)
                 dt_str = current_dt.strftime("%d/%m/%Y %H:%M")
+                t_hours = float(t_sec) / 3600.0
                 pts_by_layer = [
                     split_layer_points(l_item, current_dt)
                     for l_item in temporal_layers
                 ]
 
                 acc_sub_grid = None
-                inst_sub_grid = None
+                step_sub_grid = None
                 if runoff_idx is not None:
                     acc_node = vals_by_var[runoff_idx] * 1000.0
-                    if prev_acc_vals is None or prev_t_sec is None:
-                        inst_node = np.zeros_like(acc_node)
+                    if prev_acc_vals is None:
+                        step_node = np.zeros_like(acc_node)
                     else:
-                        dt_sec = max(float(t_sec - prev_t_sec), 1.0)
-                        inst_node = np.maximum(0.0, acc_node - prev_acc_vals) * (3600.0 / dt_sec)
+                        step_node = np.maximum(0.0, acc_node - prev_acc_vals)
                     prev_acc_vals = acc_node.copy()
-                    prev_t_sec = t_sec
 
                     acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
-                    inst_elem = inst_node[ikle].mean(axis=1)[valid_tris_sub]
+                    step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
 
                     acc_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
                     acc_sub_grid[valid_sub] = np.where(acc_elem <= 1.0, np.nan, acc_elem)
 
-                    inst_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    inst_sub_grid[valid_sub] = np.where(inst_elem <= 0.1, np.nan, inst_elem)
+                    step_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
+                    step_sub_grid[valid_sub] = np.where(step_elem <= 0.1, np.nan, step_elem)
+
+                    hyeto_t_h.append(t_hours)
+                    hyeto_inst_net.append(float(step_elem.mean()) if len(step_elem) else 0.0)
+                    hyeto_cum_net.append(float(acc_elem.mean()) if len(acc_elem) else 0.0)
+
+                rain_sub_grid = None
+                if rain_data is not None and rain_cell_idx is not None:
+                    r_idx = int(np.searchsorted(rain_data["t_sec"], t_sec, side="left"))
+                    r_idx = max(0, min(r_idx, rain_data["n_steps"] - 1))
+                    r_vals = rain_data["int_mmh"][r_idx][rain_cell_idx]
+                    rain_sub_grid = np.where(valid_sub & (r_vals > 0.1), r_vals, np.nan).astype(np.float32)
 
                 for tpl_name, spec in tpl_specs.items():
                     node_vals = vals_by_var[spec["var_idx"]]
@@ -980,11 +1190,25 @@ def main():
                             sc_sec.set_offsets(pts_dict["secondary"])
                     spec["time_text"].set_text(dt_str)
 
-                    if spec["inset_im"] is not None and acc_sub_grid is not None:
-                        if spec["inset_mode"] == "acc":
-                            spec["inset_im"].set_data(acc_sub_grid)
+                    if spec["bottom_im"] is not None and acc_sub_grid is not None:
+                        if spec["bottom_mode"] == "acc":
+                            spec["bottom_im"].set_data(acc_sub_grid)
                         else:
-                            spec["inset_im"].set_data(inst_sub_grid)
+                            spec["bottom_im"].set_data(step_sub_grid)
+
+                    if spec["middle_im"] is not None and rain_sub_grid is not None:
+                        spec["middle_im"].set_data(rain_sub_grid)
+
+                    if spec["hyeto_obj"] is not None:
+                        hy = spec["hyeto_obj"]
+                        hy["cursor"].set_xdata([t_hours, t_hours])
+                        if hyeto_t_h:
+                            hy["line_net"].set_data(hyeto_t_h, hyeto_inst_net)
+                            hy["line_cum_net"].set_data(hyeto_t_h, hyeto_cum_net)
+                            if not hy["fixed_t_max"]:
+                                hy["ax_h"].set_xlim(0.0, max(1.0, t_hours * 1.05))
+                                hy["ax_h"].set_ylim(0.0, max(1.0, max(hyeto_inst_net) * 1.2))
+                                hy["ax_c"].set_ylim(0.0, max(5.0, max(hyeto_cum_net) * 1.15))
 
                     out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
                     spec["fig"].savefig(out_png, dpi=dpi)

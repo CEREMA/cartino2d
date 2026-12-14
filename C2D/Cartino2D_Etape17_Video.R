@@ -19,9 +19,12 @@ valid_zone_file <- NULL
 ouv_hydrau_file  <- NULL
 ouv_hydrau_buf_m <- 15
 
-# Encarts pluie/ruissellement (colormap turbo) : ACC RUNOFF + RUNOFF (t - (t-1))
+# Encarts pluie/ruissellement (palette Meteo-France) :
+# - ACC RUNOFF (cumul) + RUNOFF (lame/pas) + carte pluie brute + hyetogramme
+# pluie_file : chemin vers le .txt de pluie spatialisee (NULL = recherche auto <res>.txt)
 show_runoff_inset <- TRUE
 runoff_var        <- "ACC RUNOFF"
+pluie_file        <- NULL
 
 # Moteur de rendu :
 # - "python" : Python pur (numpy + matplotlib, sans QGIS, rapide)
@@ -352,6 +355,12 @@ executer_etape_video <- function() {
     c("OuvHydrau_PtDebFin.shp", "OuvHydrau_PtDebFin.gpkg"),
     "ouv_hydrau_file"
   )
+  rain_txt_name <- paste0(tools::file_path_sans_ext(basename(res_file)), ".txt")
+  pluie_path  <- detect_nearby_vector(
+    pluie_file, res_file,
+    c(rain_txt_name),
+    "pluie_file"
+  )
   py_bin      <- if (identical(moteur_rendu, "python") || isTRUE(do_alter)) {
     tryCatch(detect_python(python_exe), error = function(e) NULL)
   } else {
@@ -379,6 +388,7 @@ executer_etape_video <- function() {
     ouv_hydrau_buf_m    = as.numeric(ouv_hydrau_buf_m),
     show_runoff_inset   = isTRUE(show_runoff_inset),
     runoff_var          = runoff_var,
+    pluie_file          = pluie_path,
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
