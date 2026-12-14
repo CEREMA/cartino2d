@@ -10,28 +10,35 @@
 res_file <- "D:/Cartino2D/MonCalcul/r2d_resultat.res"
 out_dir  <- "D:/Cartino2D/MonCalcul/video_out"
 
+# Moteur de rendu :
+# - "python" : Python pur (numpy + matplotlib, sans QGIS, rapide)
+# - "pyqgis" : QGIS headless avec template .qpt
+moteur_rendu <- "python"
+
 # Allegement prealable du .res via run_telfile.py alter (TRUE/FALSE)
 do_alter   <- TRUE
-alter_vars <- c("HAUTEUR D'EAU", "DEBIT LINEIQUE")
+alter_vars <- c("WATER DEPTH", "SCALAR FLOWRATE")
 
 # Origine temporelle : NULL = lecture automatique dans le .res,
 # sinon chaine "YYYY-MM-DD HH:MM:SS"
 t0_override <- NULL
 
-# Titre injecte dans le label "titre a modifier" du template .qpt
+# Titre injecte dans la video (ou label "titre a modifier" en mode pyqgis)
 titre_evt <- "Intemperies 19-20 Octobre 2026"
 
-# Templates QGIS (.qpt) a rendre (ordre conserve pour la fusion)
+# Variables / styles a rendre (ordre conserve pour la fusion)
+# En mode "python" : utilise 'dataset' et 'qml' (styles Etape 8 Cartino2D)
+# En mode "pyqgis" : utilise aussi 'qpt'
 templates <- list(
   HSF = list(
-    qpt     = "D:/Nabil/VIDEOS8CALCULS/Spatial_HSF.qpt",
-    qml     = NULL,
-    dataset = NULL
+    dataset = "SCALAR FLOWRATE",
+    qml     = "C2D/_Cartino2D_Qml_et_autre/HSF_m2_s.qml",
+    qpt     = "D:/Nabil/VIDEOS8CALCULS/Spatial_HSF.qpt"
   ),
   HWH = list(
-    qpt     = "D:/Nabil/VIDEOS8CALCULS/Spatial_HWH.qpt",
-    qml     = NULL,
-    dataset = NULL
+    dataset = "WATER DEPTH",
+    qml     = "C2D/_Cartino2D_Qml_et_autre/HWH_m.qml",
+    qpt     = "D:/Nabil/VIDEOS8CALCULS/Spatial_HWH.qpt"
   )
 )
 
@@ -64,9 +71,11 @@ couches_temporelles <- list(
 )
 
 # Chemins outils externes (NULL = detection automatique)
+python_exe      <- NULL
 qgis_dir        <- NULL
 ffmpeg_exe      <- NULL
 run_telfile_cmd <- NULL
+telemac_env_bat <- NULL  # Ex: "C:/TELEMAC/v8p4/configs/pysource.bat"
 
 # ------------------------------------------------------------------------------
 # FONCTIONS UTILITAIRES
@@ -78,10 +87,29 @@ get_script_dir <- function() {
   if (length(file_arg) > 0L) {
     return(dirname(normalizePath(sub("^--file=", "", file_arg[1L]), winslash = "/")))
   }
-  if (file.exists("C2D/Cartino2D_Etape17_Video_pyqgis.py")) {
+  if (file.exists("C2D/Cartino2D_Etape17_Video_python.py")) {
     return(normalizePath("C2D", winslash = "/"))
   }
   normalizePath(".", winslash = "/")
+}
+
+resolve_resource_path <- function(p, script_dir) {
+  if (is.null(p) || !nzchar(p)) return(NULL)
+  if (file.exists(p)) return(normalizePath(p, winslash = "/"))
+  rel_script <- file.path(script_dir, sub("^C2D/", "", p))
+  if (file.exists(rel_script)) return(normalizePath(rel_script, winslash = "/"))
+  p
+}
+
+detect_python <- function(user_python = NULL) {
+  if (!is.null(user_python) && nzchar(user_python) && file.exists(user_python)) {
+    return(normalizePath(user_python, winslash = "/"))
+  }
+  for (cand in c("python", "python3")) {
+    found <- Sys.which(cand)
+    if (nzchar(found)) return(normalizePath(found, winslash = "/"))
+  }
+  stop("Python introuvable dans le PATH. Renseignez 'python_exe' en entete.")
 }
 
 detect_qgis_runner <- function(user_qgis_dir = NULL) {
@@ -93,7 +121,7 @@ detect_qgis_runner <- function(user_qgis_dir = NULL) {
     if (length(pf_qgis) > 0L) {
       candidates <- c(candidates, sort(pf_qgis, decreasing = TRUE))
     }
-    candidates <- c(candidates, "C:/OSGeo4W", "C:/OSGeo4W64")
+    candidates <- c(candidates, "C:/OSGeo4W", "C:/OSGeo4W64", "C:/QGIS")
   }
 
   for (root in candidates) {
@@ -154,16 +182,36 @@ run_system_checked <- function(cmd, label) {
   }
 }
 
-run_alter <- function(res_in, out_dir_path, vars, telfile_cmd) {
+run_alter <- function(res_in, out_dir_path, vars, telfile_cmd, env_bat = NULL, py_bin = NULL) {
   res_light <- file.path(out_dir_path, paste0(tools::file_path_sans_ext(basename(res_in)), "_light.res"))
   vars_arg  <- paste(vars, collapse = ",")
-  cmd <- sprintf(
-    '%s alter "%s" "%s" --vars "%s"',
-    shQuote(telfile_cmd),
-    normalizePath(res_in, winslash = "/", mustWork = TRUE),
-    normalizePath(res_light, winslash = "/", mustWork = FALSE),
-    vars_arg
-  )
+  res_in_n  <- normalizePath(res_in, winslash = "/", mustWork = TRUE)
+  res_out_n <- normalizePath(res_light, winslash = "/", mustWork = FALSE)
+
+  is_py <- grepl("\\.py$", telfile_cmd, ignore.case = TRUE)
+  if (!is.null(env_bat) && nzchar(env_bat)) {
+    env_bat_n <- normalizePath(env_bat, winslash = "/", mustWork = TRUE)
+    telfile_call <- if (is_py && !is.null(py_bin)) {
+      sprintf('"%s" "%s"', py_bin, telfile_cmd)
+    } else if (is_py) {
+      sprintf('python "%s"', telfile_cmd)
+    } else {
+      sprintf('"%s"', telfile_cmd)
+    }
+    cmd <- sprintf(
+      'cmd /c "call "%s" && %s alter "%s" "%s" --vars "%s""',
+      env_bat_n, telfile_call, res_in_n, res_out_n, vars_arg
+    )
+  } else {
+    telfile_call <- if (is_py) {
+      py_exec <- if (!is.null(py_bin)) py_bin else detect_python(python_exe)
+      sprintf('"%s" "%s"', py_exec, telfile_cmd)
+    } else {
+      shQuote(telfile_cmd)
+    }
+    cmd <- sprintf('%s alter "%s" "%s" --vars "%s"', telfile_call, res_in_n, res_out_n, vars_arg)
+  }
+
   run_system_checked(cmd, "Allegement .res (alter)")
   if (!file.exists(res_light)) {
     stop("Le fichier allege n'a pas ete cree : ", res_light)
@@ -178,6 +226,14 @@ write_video_config <- function(cfg_list, out_dir_path) {
   cfg_path <- file.path(out_dir_path, "config_video.json")
   jsonlite::write_json(cfg_list, path = cfg_path, auto_unbox = TRUE, pretty = TRUE, null = "null")
   normalizePath(cfg_path, winslash = "/")
+}
+
+run_python_render <- function(py_bin, py_script, cfg_path) {
+  if (!file.exists(py_script)) {
+    stop("Script Python introuvable : ", py_script)
+  }
+  cmd <- sprintf('"%s" "%s" "%s"', py_bin, py_script, cfg_path)
+  run_system_checked(cmd, "Rendu Python des frames")
 }
 
 run_pyqgis_render <- function(qgis_runner, py_script, cfg_path) {
@@ -247,13 +303,26 @@ executer_etape_video <- function() {
     dir.create(out_dir, recursive = TRUE)
   }
 
-  qgis_runner <- detect_qgis_runner(qgis_dir)
+  script_dir  <- get_script_dir()
   ffmpeg_bin  <- detect_ffmpeg(ffmpeg_exe)
   telfile_cmd <- detect_run_telfile(run_telfile_cmd)
+  py_bin      <- if (identical(moteur_rendu, "python") || isTRUE(do_alter)) {
+    tryCatch(detect_python(python_exe), error = function(e) NULL)
+  } else {
+    NULL
+  }
+
+  templates_resolved <- lapply(templates, function(tpl) {
+    tpl$qml <- resolve_resource_path(tpl$qml, script_dir)
+    tpl
+  })
 
   res_to_render <- res_file
   if (isTRUE(do_alter)) {
-    res_to_render <- run_alter(res_file, out_dir, alter_vars, telfile_cmd)
+    res_to_render <- run_alter(
+      res_file, out_dir, alter_vars, telfile_cmd,
+      env_bat = telemac_env_bat, py_bin = py_bin
+    )
   }
 
   cfg <- list(
@@ -263,15 +332,25 @@ executer_etape_video <- function() {
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
     max_frames          = if (is.null(max_frames)) NULL else as.integer(max_frames),
-    templates           = templates,
+    templates           = templates_resolved,
     couches_temporelles = couches_temporelles
   )
 
-  cfg_path  <- write_video_config(cfg, out_dir)
-  py_script <- file.path(get_script_dir(), "Cartino2D_Etape17_Video_pyqgis.py")
+  cfg_path <- write_video_config(cfg, out_dir)
 
-  run_pyqgis_render(qgis_runner, py_script, cfg_path)
-  outputs <- run_ffmpeg_video(ffmpeg_bin, out_dir, names(templates), fps, fusion_mode)
+  if (identical(moteur_rendu, "python")) {
+    if (is.null(py_bin)) py_bin <- detect_python(python_exe)
+    py_script <- file.path(script_dir, "Cartino2D_Etape17_Video_python.py")
+    run_python_render(py_bin, py_script, cfg_path)
+  } else if (identical(moteur_rendu, "pyqgis")) {
+    qgis_runner <- detect_qgis_runner(qgis_dir)
+    py_script   <- file.path(script_dir, "Cartino2D_Etape17_Video_pyqgis.py")
+    run_pyqgis_render(qgis_runner, py_script, cfg_path)
+  } else {
+    stop("moteur_rendu inconnu : ", moteur_rendu, " (attendu: 'python' ou 'pyqgis')")
+  }
+
+  outputs <- run_ffmpeg_video(ffmpeg_bin, out_dir, names(templates_resolved), fps, fusion_mode)
 
   message("[Cartino2D Video] Termine. Fichiers generes :")
   print(outputs)
