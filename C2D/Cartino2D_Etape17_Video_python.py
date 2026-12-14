@@ -94,7 +94,6 @@ def read_serafin_header(fh):
 
 def iter_serafin_frames(fh, header, var_indices, max_frames=None):
     """Yield (time_sec, {var_idx: ndarray}) for each timestep in Serafin file."""
-    npoin = header["npoin"]
     nbv = len(header["var_names"])
     fdtype = header["float_dtype"]
     frame_idx = 0
@@ -112,7 +111,7 @@ def iter_serafin_frames(fh, header, var_indices, max_frames=None):
                 return
             if v_idx in needed:
                 values[v_idx] = np.frombuffer(rec, dtype=fdtype).astype(np.float64)
-        yield float(t_sec), values
+        yield t_sec, values
         frame_idx += 1
         if max_frames and frame_idx >= int(max_frames):
             break
@@ -140,7 +139,7 @@ def _hex_to_rgba(hex_color, alpha_255):
 
 
 def parse_qml_colormap(qml_path):
-    """Parse QGIS .qml colorrampshader items into cmap, norm, and legend metadata."""
+    """Parse QGIS .qml colorrampshader into transparent-under cmap, norm, and legend."""
     root = ET.parse(qml_path).getroot()
     items = []
     for elem in root.findall(".//colorrampshader/item"):
@@ -163,31 +162,38 @@ def parse_qml_colormap(qml_path):
         raise ValueError(f"Aucune classe <item> trouvee dans le QML : {qml_path}")
 
     items.sort(key=lambda it: it["value"])
+    transparent_vals = [it["value"] for it in items if it["alpha"] == 0]
+    min_visible = max(transparent_vals) if transparent_vals else 0.0
+
+    visible_items = [it for it in items if it["alpha"] > 0]
+    if not visible_items:
+        raise ValueError(f"Aucune classe visible (alpha > 0) dans : {qml_path}")
+
     legend_title = items[0]["label"] if items[0]["alpha"] == 0 else os.path.basename(qml_path)
 
-    # Build bin edges: below first threshold (transparent), each item bin, and > last
-    bounds = [-1e9] + [it["value"] for it in items] + [1e9]
-    colors = [(0.0, 0.0, 0.0, 0.0)] + [it["rgba"] for it in items]
+    # In QGIS discrete colorrampshader, each item value is the upper bound of its bin
+    bounds = [min_visible] + [it["value"] for it in visible_items]
+    colors = [it["rgba"] for it in visible_items]
 
-    # Deduplicate non-strictly-increasing bounds if value 0 appears twice
+    # Ensure strictly increasing bounds
     clean_bounds = [bounds[0]]
     clean_colors = []
-    for b_idx in range(1, len(bounds)):
-        if bounds[b_idx] > clean_bounds[-1]:
-            clean_bounds.append(bounds[b_idx])
-            clean_colors.append(colors[b_idx - 1])
-    if len(clean_colors) < len(clean_bounds) - 1:
-        clean_colors.append(colors[-1])
+    for i in range(1, len(bounds)):
+        if bounds[i] > clean_bounds[-1]:
+            clean_bounds.append(bounds[i])
+            clean_colors.append(colors[i - 1])
 
     cmap = mcolors.ListedColormap(clean_colors)
-    norm = mcolors.BoundaryNorm(clean_bounds, cmap.N, clip=True)
+    cmap.set_under((0.0, 0.0, 0.0, 0.0))
+    cmap.set_over(clean_colors[-1])
+    cmap.set_bad((0.0, 0.0, 0.0, 0.0))
+    norm = mcolors.BoundaryNorm(clean_bounds, cmap.N, clip=False)
 
-    legend_entries = [
-        (it["rgba"], it["label"]) for it in items if it["alpha"] > 0
-    ]
+    legend_entries = [(it["rgba"], it["label"]) for it in visible_items]
     return {
         "cmap": cmap,
         "norm": norm,
+        "min_visible": float(min_visible),
         "legend_title": legend_title,
         "legend_entries": legend_entries,
     }
@@ -320,10 +326,10 @@ def load_temporal_layers(layers_cfg):
 
 
 def filter_layer_points(layer_item, current_dt):
-    """Return (xs, ys) visible at current_dt."""
+    """Return (N, 2) array of (x, y) points visible at current_dt."""
     dts = layer_item["dts"]
     if not dts:
-        return np.empty(0), np.empty(0)
+        return np.empty((0, 2), dtype=np.float64)
     if layer_item["mode"] == "cumulatif":
         mask = np.array([dt <= current_dt for dt in dts], dtype=bool)
     elif layer_item["mode"] == "fenetre":
@@ -334,7 +340,29 @@ def filter_layer_points(layer_item, current_dt):
         )
     else:
         raise ValueError(f"Mode temporel inconnu : {layer_item['mode']}")
-    return layer_item["xs"][mask], layer_item["ys"][mask]
+    if not np.any(mask):
+        return np.empty((0, 2), dtype=np.float64)
+    return np.column_stack((layer_item["xs"][mask], layer_item["ys"][mask]))
+
+
+def build_grid_lookup(tri, bounds, max_dim=1200):
+    """Precompute pixel-to-triangle index lookup once for fast imshow rendering."""
+    xmin, xmax, ymin, ymax = bounds
+    dx = max(xmax - xmin, 1.0)
+    dy = max(ymax - ymin, 1.0)
+    if dx >= dy:
+        nx = int(max_dim)
+        ny = max(200, int(round(max_dim * dy / dx)))
+    else:
+        ny = int(max_dim)
+        nx = max(200, int(round(max_dim * dx / dy)))
+
+    xs = np.linspace(xmin, xmax, nx)
+    ys = np.linspace(ymin, ymax, ny)
+    xx, yy = np.meshgrid(xs, ys)
+    trifinder = tri.get_trifinder()
+    tri_idx = trifinder(xx, yy)
+    return tri_idx
 
 
 def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
@@ -357,62 +385,61 @@ def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
         va="bottom",
         fontsize=8,
         fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.15", facecolor="white", alpha=0.75, edgecolor="none"),
+        bbox=dict(boxstyle="round,pad=0.15", facecolor="white", alpha=0.8, edgecolor="none"),
         zorder=10,
     )
 
 
-def render_frame(
-    tri,
-    bounds,
-    values,
-    style_info,
-    temporal_layers,
-    current_dt,
-    titre_evt,
-    out_png,
-    dpi,
-):
-    """Render one frame to PNG matching Cartino2D QML styling and layout."""
+def init_template_canvas(bounds, grid_shape, style_info, temporal_layers, titre_evt, dpi):
+    """Create a persistent matplotlib figure and artists for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
     fig, ax = plt.subplots(figsize=(10.5, 7.5), dpi=int(dpi))
     fig.patch.set_facecolor("white")
     ax.set_facecolor("#f7f7f7")
 
+    init_grid = np.full(grid_shape, np.nan, dtype=np.float32)
     if style_info is not None:
-        ax.tripcolor(
-            tri,
-            values,
-            shading="gouraud",
+        im = ax.imshow(
+            init_grid,
+            origin="lower",
+            extent=[xmin, xmax, ymin, ymax],
             cmap=style_info["cmap"],
             norm=style_info["norm"],
+            interpolation="nearest",
             zorder=2,
         )
     else:
-        ax.tripcolor(tri, values, shading="gouraud", cmap="viridis", zorder=2)
+        im = ax.imshow(
+            init_grid,
+            origin="lower",
+            extent=[xmin, xmax, ymin, ymax],
+            cmap="viridis",
+            interpolation="nearest",
+            zorder=2,
+        )
 
     palette_pts = ["#d62728", "#1f77b4", "#ff7f0e", "#2ca02c"]
+    scatters = []
     layer_handles = []
     for l_idx, l_item in enumerate(temporal_layers):
-        px, py = filter_layer_points(l_item, current_dt)
         col = palette_pts[l_idx % len(palette_pts)]
-        if len(px) > 0:
-            ax.scatter(
-                px,
-                py,
-                s=36,
-                c=col,
-                edgecolors="white",
-                linewidths=0.8,
-                zorder=6,
-            )
+        sc = ax.scatter(
+            [],
+            [],
+            s=40,
+            c=col,
+            edgecolors="white",
+            linewidths=0.8,
+            zorder=6,
+        )
+        scatters.append(sc)
         layer_handles.append(
             plt.Line2D(
                 [0],
                 [0],
                 marker="o",
                 color="w",
-                label=f"{l_item['nom']} ({len(px)})",
+                label=l_item["nom"],
                 markerfacecolor=col,
                 markeredgecolor="white",
                 markersize=7,
@@ -426,15 +453,8 @@ def render_frame(
     ax.set_yticks([])
 
     if titre_evt:
-        ax.set_title(titre_evt, loc="left", fontsize=12, fontweight="bold", pad=10)
-    ax.set_title(
-        current_dt.strftime("%d/%m/%Y %H:%M"),
-        loc="right",
-        fontsize=12,
-        fontweight="bold",
-        color="#1a1a1a",
-        pad=10,
-    )
+        fig.suptitle(titre_evt, fontsize=13, fontweight="bold", y=0.97)
+    time_text = ax.set_title("", loc="right", fontsize=11, fontweight="bold", color="#222222", pad=6)
 
     draw_scale_bar(ax, xmin, xmax, ymin, ymax)
 
@@ -459,9 +479,8 @@ def render_frame(
             title_fontsize=9,
         )
 
-    fig.subplots_adjust(left=0.03, right=0.78, top=0.92, bottom=0.05)
-    fig.savefig(out_png, dpi=int(dpi))
-    plt.close(fig)
+    fig.subplots_adjust(left=0.03, right=0.78, top=0.90, bottom=0.04)
+    return fig, im, scatters, time_text
 
 
 def main():
@@ -481,6 +500,7 @@ def main():
 
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
+        print(f"[Python] Variables .res : {header['var_names']}", flush=True)
 
         t0_override = cfg.get("t0_override")
         if t0_override:
@@ -490,13 +510,17 @@ def main():
         else:
             t0_dt = datetime(1970, 1, 1, 0, 0, 0)
 
-        tri = mtri.Triangulation(header["x"], header["y"], header["ikle"])
+        ikle = header["ikle"]
+        tri = mtri.Triangulation(header["x"], header["y"], ikle)
         bounds = (
             float(header["x"].min()),
             float(header["x"].max()),
             float(header["y"].min()),
             float(header["y"].max()),
         )
+        tri_idx = build_grid_lookup(tri, bounds, max_dim=1200)
+        valid_mask = tri_idx >= 0
+        valid_tris = tri_idx[valid_mask]
 
         tpl_specs = {}
         needed_vars = []
@@ -506,33 +530,67 @@ def main():
             style_info = parse_qml_colormap(qml_path) if qml_path else None
             frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
             os.makedirs(frames_dir, exist_ok=True)
+            fig, im, scatters, time_text = init_template_canvas(
+                bounds=bounds,
+                grid_shape=tri_idx.shape,
+                style_info=style_info,
+                temporal_layers=temporal_layers,
+                titre_evt=titre_evt,
+                dpi=dpi,
+            )
+            print(
+                f"[Python] Template '{tpl_name}' -> variable '{header['var_names'][v_idx]}'",
+                flush=True,
+            )
             tpl_specs[tpl_name] = {
                 "var_idx": v_idx,
-                "style": style_info,
+                "min_visible": style_info["min_visible"] if style_info else -np.inf,
                 "frames_dir": frames_dir,
+                "fig": fig,
+                "im": im,
+                "scatters": scatters,
+                "time_text": time_text,
             }
             needed_vars.append(v_idx)
 
-        for idx, (t_sec, vals_by_var) in enumerate(
-            iter_serafin_frames(fh, header, needed_vars, max_frames=max_frames),
-            start=1,
-        ):
-            current_dt = t0_dt + timedelta(seconds=t_sec)
-            for tpl_name, spec in tpl_specs.items():
-                out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
-                render_frame(
-                    tri=tri,
-                    bounds=bounds,
-                    values=vals_by_var[spec["var_idx"]],
-                    style_info=spec["style"],
-                    temporal_layers=temporal_layers,
-                    current_dt=current_dt,
-                    titre_evt=titre_evt,
-                    out_png=out_png,
-                    dpi=dpi,
-                )
-            if idx % 10 == 0 or (max_frames and idx == int(max_frames)):
-                print(f"[Python] Frame {idx} ({current_dt:%d/%m/%Y %H:%M})", flush=True)
+        try:
+            for idx, (t_sec, vals_by_var) in enumerate(
+                iter_serafin_frames(fh, header, needed_vars, max_frames=max_frames),
+                start=1,
+            ):
+                current_dt = t0_dt + timedelta(seconds=t_sec)
+                dt_str = current_dt.strftime("%d/%m/%Y %H:%M")
+                pts_by_layer = [
+                    filter_layer_points(l_item, current_dt)
+                    for l_item in temporal_layers
+                ]
+
+                for tpl_name, spec in tpl_specs.items():
+                    node_vals = vals_by_var[spec["var_idx"]]
+                    if idx == 1:
+                        print(
+                            f"[Python] Frame 1 [{tpl_name}] min={node_vals.min():.4f}, max={node_vals.max():.4f}",
+                            flush=True,
+                        )
+                    elem_vals = node_vals[ikle].mean(axis=1)
+                    grid = np.full(tri_idx.shape, np.nan, dtype=np.float32)
+                    sampled = elem_vals[valid_tris]
+                    sampled = np.where(sampled <= spec["min_visible"], np.nan, sampled)
+                    grid[valid_mask] = sampled
+
+                    spec["im"].set_data(grid)
+                    for sc, pts in zip(spec["scatters"], pts_by_layer):
+                        sc.set_offsets(pts)
+                    spec["time_text"].set_text(dt_str)
+
+                    out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
+                    spec["fig"].savefig(out_png, dpi=dpi)
+
+                if idx % 10 == 0 or (max_frames and idx == int(max_frames)):
+                    print(f"[Python] Frame {idx} ({dt_str})", flush=True)
+        finally:
+            for spec in tpl_specs.values():
+                plt.close(spec["fig"])
 
 
 if __name__ == "__main__":
