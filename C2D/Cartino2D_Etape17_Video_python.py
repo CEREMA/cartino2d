@@ -94,6 +94,25 @@ def read_serafin_header(fh):
     }
 
 
+def read_serafin_end_time(fh, header, max_frames=None):
+    """Seek to the last (or max_frames-th) Serafin frame to read end time in seconds."""
+    data_start = fh.tell()
+    fsize = 8 if header["float_dtype"] == ">f8" else 4
+    frame_bytes = (8 + fsize) + len(header["var_names"]) * (8 + header["npoin"] * fsize)
+    fh.seek(0, os.SEEK_END)
+    file_end = fh.tell()
+    n_frames = max(1, (file_end - data_start) // frame_bytes)
+    target_idx = n_frames - 1
+    if max_frames:
+        target_idx = min(target_idx, int(max_frames) - 1)
+    fh.seek(data_start + target_idx * frame_bytes)
+    t_raw = _read_fortran_record(fh)
+    fh.seek(data_start)
+    if t_raw is None:
+        return 3600.0
+    return float(np.frombuffer(t_raw, dtype=header["float_dtype"])[0])
+
+
 def iter_serafin_frames(fh, header, var_indices, max_frames=None):
     """Yield (time_sec, {var_idx: ndarray}) for each timestep in Serafin file."""
     nbv = len(header["var_names"])
@@ -731,7 +750,7 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, mf_style)
     return im_in
 
 
-def _add_hyeto_inset(fig, pos, rain_data):
+def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
     """Create middle-right animated hyetograph (raw/net rain + cumulated curves)."""
     ax_h = fig.add_axes(pos)
     ax_h.set_facecolor("white")
@@ -739,32 +758,42 @@ def _add_hyeto_inset(fig, pos, rain_data):
 
     max_raw_bar = 1.0
     max_cum = 10.0
-    max_t_h = 1.0
+    max_t_h = max(1.0, float(t_end_h)) if t_end_h else 1.0
 
     if rain_data is not None and len(rain_data["t_sec"]) > 0:
         t_h = rain_data["t_sec"] / 3600.0
         dt_h = rain_data["dt_rain_sec"] / 3600.0
-        ax_h.bar(
-            t_h,
-            rain_data["mean_raw_mm"],
-            width=dt_h * 0.85,
-            color="#7FBFFF",
-            alpha=0.65,
-            label="Brute (mm)",
-            zorder=2,
-        )
-        ax_c.plot(
-            t_h,
-            rain_data["cum_raw_mm"],
-            color="#222222",
-            linestyle="--",
-            linewidth=1.1,
-            label="Cumul brut",
-            zorder=4,
-        )
-        max_raw_bar = max(1.0, float(rain_data["mean_raw_mm"].max()) * 1.2)
-        max_cum = max(5.0, float(rain_data["cum_raw_mm"].max()) * 1.15)
-        max_t_h = max(1.0, float(t_h[-1]))
+        if t_end_h is not None:
+            mask = t_h <= (t_end_h + dt_h)
+        else:
+            mask = np.ones(len(t_h), dtype=bool)
+        t_h_w = t_h[mask]
+        raw_w = rain_data["mean_raw_mm"][mask]
+        cum_w = rain_data["cum_raw_mm"][mask]
+
+        if len(t_h_w) > 0:
+            ax_h.bar(
+                t_h_w,
+                raw_w,
+                width=dt_h * 0.85,
+                color="#7FBFFF",
+                alpha=0.65,
+                label="Brute (mm)",
+                zorder=2,
+            )
+            ax_c.plot(
+                t_h_w,
+                cum_w,
+                color="#222222",
+                linestyle="--",
+                linewidth=1.1,
+                label="Cumul brut",
+                zorder=4,
+            )
+            max_raw_bar = max(1.0, float(raw_w.max()) * 1.32)
+            max_cum = max(5.0, float(cum_w.max()) * 1.25)
+            if not t_end_h:
+                max_t_h = max(1.0, float(t_h_w[-1]))
 
     (line_net_bar,) = ax_h.plot(
         [], [], color="#1f77b4", linewidth=1.2, drawstyle="steps-post", label="Nette (mm)", zorder=3
@@ -805,13 +834,13 @@ def _add_hyeto_inset(fig, pos, rain_data):
         "line_net": line_net_bar,
         "line_cum_net": line_cum_net,
         "cursor": cursor,
-        "fixed_t_max": rain_data is not None,
+        "fixed_t_max": t_end_h is not None or rain_data is not None,
     }
 
 
 def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
-    bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None
+    bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None
 ):
     """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
@@ -950,6 +979,7 @@ def init_template_canvas(
             fig,
             pos=[br_x + 0.025, 0.34, max(0.08, 1.0 - br_x - 0.075), 0.21],
             rain_data=rain_data,
+            t_end_h=t_end_h,
         )
     elif middle_mode == "rain_inst" and inset_shape is not None:
         mf_rain = build_meteo_france_style("rain_inst")
@@ -998,7 +1028,9 @@ def main():
 
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
-        print(f"[Python] Variables .res : {header['var_names']}", flush=True)
+        t_end_sec = read_serafin_end_time(fh, header, max_frames=max_frames)
+        t_end_h = max(1.0, t_end_sec / 3600.0)
+        print(f"[Python] Variables .res : {header['var_names']} (fin={t_end_h:.2f}h)", flush=True)
 
         t0_override = cfg.get("t0_override")
         if t0_override:
@@ -1089,6 +1121,7 @@ def main():
                 middle_mode=middle_mode,
                 inset_shape=inset_shape,
                 rain_data=rain_data,
+                t_end_h=t_end_h,
             )
             ds_low = (tpl_cfg.get("dataset") or "").lower()
             apply_oh = np.any(oh_mask) and (
