@@ -585,8 +585,41 @@ def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
     )
 
 
-def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, title, cmap_turbo):
-    """Create a compact inset map with turbo colormap and colorbar."""
+def build_meteo_france_style(mode):
+    """Build discrete Meteo-France (ANTILOPE/COMEPHORE) cmap and BoundaryNorm."""
+    if mode == "acc":
+        bounds = [1, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300]
+        colors = [
+            "#C6E2FF", "#7FBFFF", "#3385FF", "#66CC66", "#1A9850",
+            "#FFFF00", "#FFA500", "#FF4500", "#CC0000", "#990099",
+        ]
+        min_visible = 1.0
+        title = "ACC RUNOFF (mm)"
+    else:
+        bounds = [0.1, 0.5, 1, 2, 4, 7, 12, 20, 35, 60, 100, 150]
+        colors = [
+            "#C6E2FF", "#7FBFFF", "#3385FF", "#66CC66", "#1A9850", "#99CC00",
+            "#FFFF00", "#FFA500", "#FF4500", "#CC0000", "#990099",
+        ]
+        min_visible = 0.1
+        title = "RUNOFF (mm/h)"
+
+    cmap = mcolors.ListedColormap(colors)
+    cmap.set_under((0.0, 0.0, 0.0, 0.0))
+    cmap.set_over("#FF99FF")
+    cmap.set_bad((0.0, 0.0, 0.0, 0.0))
+    norm = mcolors.BoundaryNorm(bounds, cmap.N, clip=False)
+    return {
+        "cmap": cmap,
+        "norm": norm,
+        "bounds": bounds,
+        "min_visible": min_visible,
+        "title": title,
+    }
+
+
+def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, mf_style):
+    """Create a compact inset map with discrete Meteo-France palette and colorbar."""
     xmin, xmax, ymin, ymax = bounds
     ax_in = fig.add_axes(pos)
     ax_in.set_facecolor((1.0, 1.0, 1.0, 0.92))
@@ -594,9 +627,9 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, title, cm
         np.full(grid_shape, np.nan, dtype=np.float32),
         origin="lower",
         extent=[xmin, xmax, ymin, ymax],
-        cmap=cmap_turbo,
-        vmin=0.0,
-        vmax=1e-3,
+        cmap=mf_style["cmap"],
+        norm=mf_style["norm"],
+        alpha=0.80,
         interpolation="nearest",
         zorder=2,
     )
@@ -607,13 +640,20 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, title, cm
     ax_in.set_aspect("equal", adjustable="box")
     ax_in.set_xticks([])
     ax_in.set_yticks([])
-    ax_in.set_title(title, fontsize=8, fontweight="bold", pad=2)
+    ax_in.set_title(mf_style["title"], fontsize=8, fontweight="bold", pad=2)
     for spine in ax_in.spines.values():
         spine.set_edgecolor("#888888")
         spine.set_linewidth(0.7)
 
     cax = fig.add_axes(cax_pos)
-    cb = fig.colorbar(im_in, cax=cax)
+    cb = fig.colorbar(
+        im_in,
+        cax=cax,
+        ticks=mf_style["bounds"],
+        spacing="uniform",
+        extend="max",
+    )
+    cb.ax.set_yticklabels([f"{b:g}" for b in mf_style["bounds"]])
     cb.ax.tick_params(labelsize=6, length=2, pad=1)
     return im_in
 
@@ -738,12 +778,9 @@ def init_template_canvas(
 
     inset_im = None
     if runoff_inset_mode in ("acc", "inst") and inset_shape is not None:
-        cmap_turbo = plt.get_cmap("turbo").copy()
-        cmap_turbo.set_bad((0.0, 0.0, 0.0, 0.0))
-
+        mf_style = build_meteo_france_style(runoff_inset_mode)
         br_x = right_margin + 0.015
         br_w = max(0.09, 1.0 - right_margin - 0.105)
-        inset_title = "ACC RUNOFF (mm)" if runoff_inset_mode == "acc" else "RUNOFF (mm/pas)"
         inset_im = _add_runoff_inset(
             fig,
             pos=[br_x, 0.04, br_w, 0.28],
@@ -751,8 +788,7 @@ def init_template_canvas(
             bounds=bounds,
             grid_shape=inset_shape,
             polygons=polygons,
-            title=inset_title,
-            cmap_turbo=cmap_turbo,
+            mf_style=mf_style,
         )
 
     return fig, im, scatter_pairs, time_text, inset_im
@@ -884,6 +920,7 @@ def main():
                 needed_vars.append(v_idx)
 
         prev_acc_vals = None
+        prev_t_sec = None
         try:
             for idx, (t_sec, vals_by_var) in enumerate(
                 iter_serafin_frames(fh, header, needed_vars, max_frames=max_frames),
@@ -898,29 +935,24 @@ def main():
 
                 acc_sub_grid = None
                 inst_sub_grid = None
-                acc_vmax = 0.1
-                inst_vmax = 0.01
                 if runoff_idx is not None:
                     acc_node = vals_by_var[runoff_idx] * 1000.0
-                    inst_node = (
-                        np.zeros_like(acc_node)
-                        if prev_acc_vals is None
-                        else np.maximum(0.0, acc_node - prev_acc_vals)
-                    )
+                    if prev_acc_vals is None or prev_t_sec is None:
+                        inst_node = np.zeros_like(acc_node)
+                    else:
+                        dt_sec = max(float(t_sec - prev_t_sec), 1.0)
+                        inst_node = np.maximum(0.0, acc_node - prev_acc_vals) * (3600.0 / dt_sec)
                     prev_acc_vals = acc_node.copy()
+                    prev_t_sec = t_sec
 
                     acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
                     inst_elem = inst_node[ikle].mean(axis=1)[valid_tris_sub]
 
                     acc_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 0.01, np.nan, acc_elem)
-                    if np.any(np.isfinite(acc_sub_grid)):
-                        acc_vmax = max(0.1, float(np.nanmax(acc_sub_grid)))
+                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 1.0, np.nan, acc_elem)
 
                     inst_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    inst_sub_grid[valid_sub] = np.where(inst_elem <= 0.001, np.nan, inst_elem)
-                    if np.any(np.isfinite(inst_sub_grid)):
-                        inst_vmax = max(0.01, float(np.nanmax(inst_sub_grid)))
+                    inst_sub_grid[valid_sub] = np.where(inst_elem <= 0.1, np.nan, inst_elem)
 
                 for tpl_name, spec in tpl_specs.items():
                     node_vals = vals_by_var[spec["var_idx"]]
@@ -951,10 +983,8 @@ def main():
                     if spec["inset_im"] is not None and acc_sub_grid is not None:
                         if spec["inset_mode"] == "acc":
                             spec["inset_im"].set_data(acc_sub_grid)
-                            spec["inset_im"].set_clim(0.0, acc_vmax)
                         else:
                             spec["inset_im"].set_data(inst_sub_grid)
-                            spec["inset_im"].set_clim(0.0, inst_vmax)
 
                     out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
                     spec["fig"].savefig(out_png, dpi=dpi)
