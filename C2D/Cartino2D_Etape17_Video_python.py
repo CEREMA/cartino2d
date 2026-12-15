@@ -1,5 +1,6 @@
 """Pure-Python (no-QGIS) headless frame renderer for Cartino2D Etape 17."""
 
+from concurrent.futures import ProcessPoolExecutor
 import io
 import json
 import math
@@ -97,18 +98,49 @@ def read_serafin_header(fh):
     }
 
 
-def read_serafin_end_time(fh, header, max_frames=None):
-    """Seek to the last (or max_frames-th) Serafin frame to read end time in seconds."""
+def get_serafin_layout(fh, header, max_frames=None):
+    """Return (data_start, frame_bytes, n_frames) for random-access Serafin reading."""
     data_start = fh.tell()
     fsize = 8 if header["float_dtype"] == ">f8" else 4
     frame_bytes = (8 + fsize) + len(header["var_names"]) * (8 + header["npoin"] * fsize)
     fh.seek(0, os.SEEK_END)
     file_end = fh.tell()
     n_frames = max(1, (file_end - data_start) // frame_bytes)
-    target_idx = n_frames - 1
     if max_frames:
-        target_idx = min(target_idx, int(max_frames) - 1)
-    fh.seek(data_start + target_idx * frame_bytes)
+        n_frames = min(n_frames, int(max_frames))
+    fh.seek(data_start)
+    return data_start, frame_bytes, n_frames
+
+
+def read_serafin_frame_at(fh, data_start, frame_bytes, header, frame_idx, needed_vars):
+    """Seek directly to frame_idx and read only t_sec + requested variable records."""
+    nbv = len(header["var_names"])
+    fdtype = header["float_dtype"]
+    fsize = 8 if fdtype == ">f8" else 4
+    var_rec_bytes = 8 + header["npoin"] * fsize
+    needed = set(needed_vars)
+
+    fh.seek(data_start + int(frame_idx) * frame_bytes)
+    t_raw = _read_fortran_record(fh)
+    if t_raw is None:
+        return None, {}
+    t_sec = float(np.frombuffer(t_raw, dtype=fdtype)[0])
+    values = {}
+    for v_idx in range(nbv):
+        if v_idx in needed:
+            rec = _read_fortran_record(fh)
+            if rec is None:
+                return None, {}
+            values[v_idx] = np.frombuffer(rec, dtype=fdtype).astype(np.float64)
+        else:
+            fh.seek(var_rec_bytes, os.SEEK_CUR)
+    return t_sec, values
+
+
+def read_serafin_end_time(fh, header, max_frames=None):
+    """Seek to the last (or max_frames-th) Serafin frame to read end time in seconds."""
+    data_start, frame_bytes, n_frames = get_serafin_layout(fh, header, max_frames=max_frames)
+    fh.seek(data_start + (n_frames - 1) * frame_bytes)
     t_raw = _read_fortran_record(fh)
     fh.seek(data_start)
     if t_raw is None:
@@ -232,21 +264,45 @@ def sample_raster_at_points(raster_path, xs, ys):
     return out
 
 
-def apply_etape8_antihole(
-    sampled, valid_tris, ikle, z_clean, hole_mask, fs_node=None, bottom_node=None
-):
-    """Recompute water depth inside dug-hole mask as max(FREE SURFACE - z_clean, 0)."""
+def compute_barycentric_weights(x_nodes, y_nodes, ikle, valid_tris, xx_valid, yy_valid):
+    """Compute triangle vertex indices and barycentric weights for exact linear TIN interpolation."""
+    tris = ikle[valid_tris]
+    n0, n1, n2 = tris[:, 0], tris[:, 1], tris[:, 2]
+    x0, y0 = x_nodes[n0], y_nodes[n0]
+    x1, y1 = x_nodes[n1], y_nodes[n1]
+    x2, y2 = x_nodes[n2], y_nodes[n2]
+
+    det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    safe_det = np.where(np.abs(det) < 1e-18, 1.0, det)
+    w0 = ((y1 - y2) * (xx_valid - x2) + (x2 - x1) * (yy_valid - y2)) / safe_det
+    w1 = ((y2 - y0) * (xx_valid - x2) + (x0 - x2) * (yy_valid - y2)) / safe_det
+    w2 = 1.0 - w0 - w1
+
+    w0 = np.clip(w0, 0.0, 1.0)
+    w1 = np.clip(w1, 0.0, 1.0)
+    w2 = np.clip(w2, 0.0, 1.0)
+    w_sum = w0 + w1 + w2
+    w_sum = np.where(w_sum <= 0.0, 1.0, w_sum)
+    return n0, n1, n2, (w0 / w_sum), (w1 / w_sum), (w2 / w_sum)
+
+
+def interp_nodal(node_vals, n0, n1, n2, w0, w1, w2):
+    """Evaluate linear barycentric interpolation of a nodal array on valid pixels."""
+    return w0 * node_vals[n0] + w1 * node_vals[n1] + w2 * node_vals[n2]
+
+
+def apply_etape8_antihole(sampled, z_clean, hole_mask, fs_vals=None, bottom_vals=None):
+    """Recompute water depth inside dug-hole mask as min(depth, max(FS - z_clean, 0))."""
     active = hole_mask & np.isfinite(z_clean)
     if not np.any(active):
         return sampled
-    if fs_node is not None:
-        fs_vals = fs_node[ikle].mean(axis=1)[valid_tris]
-    elif bottom_node is not None:
-        fs_vals = bottom_node[ikle].mean(axis=1)[valid_tris] + sampled
-    else:
-        return sampled
+    if fs_vals is None:
+        if bottom_vals is None:
+            return sampled
+        fs_vals = bottom_vals + sampled
     out = sampled.copy()
-    out[active] = np.maximum(0.0, fs_vals[active] - z_clean[active])
+    h_recomputed = np.maximum(0.0, fs_vals[active] - z_clean[active])
+    out[active] = np.minimum(sampled[active], h_recomputed)
     return out
 
 
@@ -1450,6 +1506,244 @@ def init_template_canvas(
     return fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj
 
 
+def _render_chunk_worker(worker_args):
+    """Render a contiguous slice [start_idx, end_idx) of frames in a worker process."""
+    cfg = worker_args["cfg"]
+    cache_path = worker_args["cache_path"]
+    start_idx = int(worker_args["start_idx"])
+    end_idx = int(worker_args["end_idx"])
+    meta = worker_args["meta"]
+
+    res_file = cfg["res_file"]
+    out_dir = cfg["out_dir"]
+    titre_evt = cfg.get("titre_evt", "")
+    dpi = int(cfg.get("dpi", 150))
+
+    polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
+    temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"))
+    rain_data = load_spatial_rain_txt(cfg.get("pluie_file"))
+    logo_img = (
+        mpimg.imread(cfg["logo_file"])
+        if cfg.get("logo_file") and os.path.exists(cfg["logo_file"])
+        else None
+    )
+
+    with np.load(cache_path) as zf:
+        valid_mask = zf["valid_mask"]
+        valid_tris_sub = zf["valid_tris_sub"]
+        valid_sub = zf["valid_sub"]
+        ikle = zf["ikle"]
+        n0 = zf["n0"]
+        n1 = zf["n1"]
+        n2 = zf["n2"]
+        w0 = zf["w0"]
+        w1 = zf["w1"]
+        w2 = zf["w2"]
+        z_clean = zf["z_clean"] if meta["has_z_clean"] else None
+        hole_mask = zf["hole_mask"] if meta["has_hole_mask"] else None
+        oh_mask = zf["oh_mask"]
+        shadow_rgba = zf["shadow_rgba"] if meta["has_shadow"] else None
+        basemap_rgba = zf["basemap_rgba"] if meta["has_basemap"] else None
+        rain_cell_idx = zf["rain_cell_idx"] if meta["has_rain_cell"] else None
+        hyeto_t_h = zf["hyeto_t_h"]
+        hyeto_inst_net = zf["hyeto_inst_net"]
+        hyeto_cum_net = zf["hyeto_cum_net"]
+        base_oh_map = {
+            k: zf[f"base_oh_{k}"]
+            for k in meta["base_oh_keys"]
+        }
+
+    t0_dt = datetime.fromisoformat(meta["t0_iso"])
+    t_end_h = meta["t_end_h"]
+    runoff_idx = meta["runoff_idx"]
+    free_surf_idx = meta["free_surf_idx"]
+    bottom_idx = meta["bottom_idx"]
+    needed_vars = meta["needed_vars"]
+    grid_shape = tuple(valid_mask.shape)
+    inset_shape = tuple(valid_sub.shape)
+    bounds = tuple(meta["bounds"])
+
+    tpl_specs = {}
+    for tpl_idx, (tpl_name, tpl_cfg) in enumerate(cfg["templates"].items()):
+        v_idx = meta["tpl_var_idx"][tpl_name]
+        qml_path = tpl_cfg.get("qml")
+        style_info = parse_qml_colormap(qml_path) if qml_path else None
+        frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
+        os.makedirs(frames_dir, exist_ok=True)
+
+        bottom_mode = None
+        middle_mode = None
+        if runoff_idx is not None:
+            if tpl_idx == 0:
+                bottom_mode = "acc"
+                middle_mode = "hyeto"
+            elif tpl_idx == 1:
+                bottom_mode = "runoff_step"
+                if rain_data is not None:
+                    middle_mode = "rain_inst"
+        elif rain_data is not None:
+            if tpl_idx == 0:
+                middle_mode = "hyeto"
+            elif tpl_idx == 1:
+                middle_mode = "rain_inst"
+
+        fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj = init_template_canvas(
+            bounds=bounds,
+            grid_shape=grid_shape,
+            polygons=polygons,
+            style_info=style_info,
+            temporal_layers=temporal_layers,
+            titre_evt=titre_evt,
+            dpi=dpi,
+            bottom_mode=bottom_mode,
+            middle_mode=middle_mode,
+            inset_shape=inset_shape,
+            rain_data=rain_data,
+            t_end_h=t_end_h,
+            shadow_rgba=shadow_rgba,
+            basemap_rgba=basemap_rgba,
+            logo_img=logo_img,
+        )
+        if hyeto_obj is not None and rain_data is None and len(hyeto_inst_net) > 0:
+            hyeto_obj["ax_h"].set_ylim(0.0, max(1.0, float(np.max(hyeto_inst_net)) * 1.25))
+            hyeto_obj["ax_c"].set_ylim(0.0, max(5.0, float(np.max(hyeto_cum_net)) * 1.20))
+        ds_low = (tpl_cfg.get("dataset") or "").lower()
+        is_depth_tpl = (
+            "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
+        )
+        tpl_specs[tpl_name] = {
+            "var_idx": v_idx,
+            "min_visible": style_info["min_visible"] if style_info else -np.inf,
+            "apply_etape8": is_depth_tpl and (z_clean is not None) and (hole_mask is not None),
+            "apply_oh_fallback": is_depth_tpl and (z_clean is None) and (tpl_name in base_oh_map),
+            "base_oh": base_oh_map.get(tpl_name),
+            "frames_dir": frames_dir,
+            "fig": fig,
+            "im": im,
+            "scatter_pairs": scatter_pairs,
+            "time_text": time_text,
+            "bottom_mode": bottom_mode,
+            "bottom_im": bottom_im,
+            "middle_mode": middle_mode,
+            "middle_im": middle_im,
+            "hyeto_obj": hyeto_obj,
+        }
+
+    with open(res_file, "rb") as fh:
+        header = read_serafin_header(fh)
+        data_start, frame_bytes, _ = get_serafin_layout(fh, header)
+
+        prev_acc_vals = None
+        if runoff_idx is not None and start_idx > 0:
+            _, prev_vals = read_serafin_frame_at(
+                fh, data_start, frame_bytes, header, start_idx - 1, [runoff_idx]
+            )
+            if runoff_idx in prev_vals:
+                prev_acc_vals = prev_vals[runoff_idx] * 1000.0
+
+        try:
+            for frame_idx in range(start_idx, end_idx):
+                idx = frame_idx + 1
+                t_sec, vals_by_var = read_serafin_frame_at(
+                    fh, data_start, frame_bytes, header, frame_idx, needed_vars
+                )
+                if t_sec is None:
+                    break
+
+                current_dt = t0_dt + timedelta(seconds=t_sec)
+                dt_str = current_dt.strftime("%d/%m/%Y %H:%M")
+                t_hours = float(t_sec) / 3600.0
+                pts_by_layer = [
+                    split_layer_points(l_item, current_dt)
+                    for l_item in temporal_layers
+                ]
+
+                acc_sub_grid = None
+                step_sub_grid = None
+                if runoff_idx is not None:
+                    acc_node = vals_by_var[runoff_idx] * 1000.0
+                    step_node = (
+                        np.zeros_like(acc_node)
+                        if prev_acc_vals is None
+                        else np.maximum(0.0, acc_node - prev_acc_vals)
+                    )
+                    prev_acc_vals = acc_node.copy()
+
+                    acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
+                    step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
+
+                    acc_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
+                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 1.0, np.nan, acc_elem)
+
+                    step_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
+                    step_sub_grid[valid_sub] = np.where(step_elem <= 0.1, np.nan, step_elem)
+
+                rain_sub_grid = None
+                if rain_data is not None and rain_cell_idx is not None:
+                    r_idx = int(np.searchsorted(rain_data["t_sec"], t_sec, side="left"))
+                    r_idx = max(0, min(r_idx, rain_data["n_steps"] - 1))
+                    r_vals = rain_data["int_mmh"][r_idx][rain_cell_idx]
+                    rain_sub_grid = np.where(valid_sub & (r_vals > 0.1), r_vals, np.nan).astype(np.float32)
+
+                fs_node = vals_by_var.get(free_surf_idx) if free_surf_idx is not None else None
+                bot_node = vals_by_var.get(bottom_idx) if bottom_idx is not None else None
+                fs_vals = interp_nodal(fs_node, n0, n1, n2, w0, w1, w2) if fs_node is not None else None
+                bot_vals = interp_nodal(bot_node, n0, n1, n2, w0, w1, w2) if bot_node is not None else None
+
+                for tpl_name, spec in tpl_specs.items():
+                    node_vals = vals_by_var[spec["var_idx"]]
+                    if idx == 1:
+                        print(
+                            f"[Python] Frame 1 [{tpl_name}] min={node_vals.min():.4f}, max={node_vals.max():.4f}",
+                            flush=True,
+                        )
+                    sampled = interp_nodal(node_vals, n0, n1, n2, w0, w1, w2)
+
+                    if spec["apply_etape8"]:
+                        sampled = apply_etape8_antihole(
+                            sampled, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
+                        )
+                    elif spec["apply_oh_fallback"]:
+                        sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])
+
+                    sampled = np.where(sampled <= spec["min_visible"], np.nan, sampled)
+                    grid = np.full(grid_shape, np.nan, dtype=np.float32)
+                    grid[valid_mask] = sampled
+
+                    spec["im"].set_data(grid)
+                    for (sc_prim, sc_sec), pts_dict in zip(spec["scatter_pairs"], pts_by_layer):
+                        sc_prim.set_offsets(pts_dict["primary"])
+                        if sc_sec is not None:
+                            sc_sec.set_offsets(pts_dict["secondary"])
+                    spec["time_text"].set_text(dt_str)
+
+                    if spec["bottom_im"] is not None and acc_sub_grid is not None:
+                        if spec["bottom_mode"] == "acc":
+                            spec["bottom_im"].set_data(acc_sub_grid)
+                        else:
+                            spec["bottom_im"].set_data(step_sub_grid)
+
+                    if spec["middle_im"] is not None and rain_sub_grid is not None:
+                        spec["middle_im"].set_data(rain_sub_grid)
+
+                    if spec["hyeto_obj"] is not None:
+                        hy = spec["hyeto_obj"]
+                        hy["cursor"].set_xdata([t_hours, t_hours])
+                        if len(hyeto_t_h) > 0:
+                            hy["line_net"].set_data(hyeto_t_h[:idx], hyeto_inst_net[:idx])
+                            hy["line_cum_net"].set_data(hyeto_t_h[:idx], hyeto_cum_net[:idx])
+
+                    out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
+                    spec["fig"].savefig(out_png, dpi=dpi)
+
+                if idx % 20 == 0 or idx == end_idx:
+                    print(f"[Python] Frame {idx} ({dt_str})", flush=True)
+        finally:
+            for spec in tpl_specs.values():
+                plt.close(spec["fig"])
+    return end_idx - start_idx
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit("Usage: Cartino2D_Etape17_Video_python.py <config_video.json>")
@@ -1459,8 +1753,6 @@ def main():
 
     res_file = cfg["res_file"]
     out_dir = cfg["out_dir"]
-    titre_evt = cfg.get("titre_evt", "")
-    dpi = int(cfg.get("dpi", 150))
     max_frames = cfg.get("max_frames")
 
     polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
@@ -1472,7 +1764,6 @@ def main():
     if len(oh_pts) > 0:
         print(f"[Python] Ouvrages hydrauliques : {len(oh_pts)} pts (buffer {oh_buf_m} m)", flush=True)
 
-    temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"))
     rain_data = load_spatial_rain_txt(cfg.get("pluie_file"))
     if rain_data is not None:
         print(
@@ -1480,17 +1771,15 @@ def main():
             flush=True,
         )
 
-    logo_img = None
-    logo_path = cfg.get("logo_file")
-    if logo_path and os.path.exists(logo_path):
-        logo_img = mpimg.imread(logo_path)
-        print(f"[Python] Logo charge : {os.path.basename(logo_path)}", flush=True)
-
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
+        data_start, frame_bytes, n_frames = get_serafin_layout(fh, header, max_frames=max_frames)
         t_end_sec = read_serafin_end_time(fh, header, max_frames=max_frames)
         t_end_h = max(1.0, t_end_sec / 3600.0)
-        print(f"[Python] Variables .res : {header['var_names']} (fin={t_end_h:.2f}h)", flush=True)
+        print(
+            f"[Python] Variables .res : {header['var_names']} ({n_frames} frames, fin={t_end_h:.2f}h)",
+            flush=True,
+        )
 
         t0_override = cfg.get("t0_override")
         if t0_override:
@@ -1516,6 +1805,9 @@ def main():
             tri, bounds, polygons=polygons, max_dim=1200
         )
         valid_tris = tri_idx[valid_mask]
+        n0, n1, n2, w0, w1, w2 = compute_barycentric_weights(
+            header["x"], header["y"], ikle, valid_tris, xx_valid, yy_valid
+        )
         oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
 
         clean_bottom_path = cfg.get("bottom_clean_file") or cfg.get("mnt_nat_file")
@@ -1571,221 +1863,162 @@ def main():
             else None
         )
 
-        tpl_specs = {}
+        tpl_var_idx = {}
         needed_vars = []
         if runoff_idx is not None:
             needed_vars.append(runoff_idx)
         if z_clean is not None:
             if free_surf_idx is not None and free_surf_idx not in needed_vars:
                 needed_vars.append(free_surf_idx)
-            elif bottom_idx is not None and bottom_idx not in needed_vars:
-                needed_vars.append(bottom_idx)
             if bottom_idx is not None and bottom_idx not in needed_vars:
                 needed_vars.append(bottom_idx)
 
-        for tpl_idx, (tpl_name, tpl_cfg) in enumerate(cfg["templates"].items()):
+        for tpl_name, tpl_cfg in cfg["templates"].items():
             v_idx = match_variable_index(header["var_names"], tpl_cfg.get("dataset"))
-            qml_path = tpl_cfg.get("qml")
-            style_info = parse_qml_colormap(qml_path) if qml_path else None
-            frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
-            os.makedirs(frames_dir, exist_ok=True)
-            bottom_mode = None
-            middle_mode = None
-            if runoff_idx is not None:
-                if tpl_idx == 0:
-                    bottom_mode = "acc"
-                    middle_mode = "hyeto"
-                elif tpl_idx == 1:
-                    bottom_mode = "runoff_step"
-                    if rain_data is not None:
-                        middle_mode = "rain_inst"
-            elif rain_data is not None:
-                if tpl_idx == 0:
-                    middle_mode = "hyeto"
-                elif tpl_idx == 1:
-                    middle_mode = "rain_inst"
-
-            fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj = init_template_canvas(
-                bounds=bounds,
-                grid_shape=tri_idx.shape,
-                polygons=polygons,
-                style_info=style_info,
-                temporal_layers=temporal_layers,
-                titre_evt=titre_evt,
-                dpi=dpi,
-                bottom_mode=bottom_mode,
-                middle_mode=middle_mode,
-                inset_shape=inset_shape,
-                rain_data=rain_data,
-                t_end_h=t_end_h,
-                shadow_rgba=shadow_rgba,
-                basemap_rgba=basemap_rgba,
-                logo_img=logo_img,
-            )
-            ds_low = (tpl_cfg.get("dataset") or "").lower()
-            is_depth_tpl = (
-                "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
-            )
-            apply_etape8 = is_depth_tpl and (z_clean is not None)
-            apply_oh_fallback = is_depth_tpl and (not apply_etape8) and np.any(oh_mask)
+            tpl_var_idx[tpl_name] = v_idx
             print(
                 f"[Python] Template '{tpl_name}' -> variable '{header['var_names'][v_idx]}'",
                 flush=True,
             )
-            tpl_specs[tpl_name] = {
-                "var_idx": v_idx,
-                "min_visible": style_info["min_visible"] if style_info else -np.inf,
-                "apply_etape8": apply_etape8,
-                "apply_oh_fallback": apply_oh_fallback,
-                "hole_mask": None,
-                "base_oh": None,
-                "frames_dir": frames_dir,
-                "fig": fig,
-                "im": im,
-                "scatter_pairs": scatter_pairs,
-                "time_text": time_text,
-                "bottom_mode": bottom_mode,
-                "bottom_im": bottom_im,
-                "middle_mode": middle_mode,
-                "middle_im": middle_im,
-                "hyeto_obj": hyeto_obj,
-            }
             if v_idx not in needed_vars:
                 needed_vars.append(v_idx)
 
-        prev_acc_vals = None
-        prev_t_sec = None
-        hyeto_t_h = []
-        hyeto_inst_net = []
-        hyeto_cum_net = []
-        try:
-            for idx, (t_sec, vals_by_var) in enumerate(
-                iter_serafin_frames(fh, header, needed_vars, max_frames=max_frames),
-                start=1,
-            ):
-                current_dt = t0_dt + timedelta(seconds=t_sec)
-                dt_str = current_dt.strftime("%d/%m/%Y %H:%M")
-                t_hours = float(t_sec) / 3600.0
-                pts_by_layer = [
-                    split_layer_points(l_item, current_dt)
-                    for l_item in temporal_layers
-                ]
+        # Read frame 0 once to precompute hole_mask and base_oh fallback
+        _, f0_vals = read_serafin_frame_at(
+            fh, data_start, frame_bytes, header, 0, needed_vars
+        )
+        hole_mask = None
+        if z_clean is not None:
+            hole_mask = oh_mask.copy()
+            if bottom_idx is not None and bottom_idx in f0_vals:
+                bot0 = interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+                hole_mask |= np.isfinite(z_clean) & ((z_clean - bot0) > 2.0)
+            print(
+                f"[Python] Anti-trous Etape 8 actif ({os.path.basename(clean_bottom_path)}) : "
+                f"{int(np.sum(hole_mask & np.isfinite(z_clean)))} pixels corriges",
+                flush=True,
+            )
 
-                acc_sub_grid = None
-                step_sub_grid = None
-                if runoff_idx is not None:
-                    acc_node = vals_by_var[runoff_idx] * 1000.0
-                    if prev_acc_vals is None or prev_t_sec is None:
-                        step_node = np.zeros_like(acc_node)
-                        dt_sec = 900.0
-                    else:
-                        step_node = np.maximum(0.0, acc_node - prev_acc_vals)
-                        dt_sec = max(float(t_sec - prev_t_sec), 1.0)
-                    prev_acc_vals = acc_node.copy()
-                    prev_t_sec = t_sec
+        base_oh_arrays = {}
+        if z_clean is None and np.any(oh_mask):
+            for tpl_name, v_idx in tpl_var_idx.items():
+                ds_low = (cfg["templates"][tpl_name].get("dataset") or "").lower()
+                if "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower():
+                    s0 = interp_nodal(f0_vals[v_idx], n0, n1, n2, w0, w1, w2)
+                    base_oh_arrays[f"base_oh_{tpl_name}"] = s0[oh_mask].copy()
 
-                    acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
-                    step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
+        # Pre-scan only runoff_idx (fast seek) so hyetograph net series is consistent across workers
+        hyeto_t_h = np.empty(0, dtype=np.float64)
+        hyeto_inst_net = np.empty(0, dtype=np.float64)
+        hyeto_cum_net = np.empty(0, dtype=np.float64)
+        if runoff_idx is not None:
+            t_list = []
+            inst_list = []
+            cum_list = []
+            prev_acc = None
+            prev_t = None
+            for k in range(n_frames):
+                tk, kv = read_serafin_frame_at(
+                    fh, data_start, frame_bytes, header, k, [runoff_idx]
+                )
+                acc_node = kv[runoff_idx] * 1000.0
+                if prev_acc is None or prev_t is None:
+                    step_node = np.zeros_like(acc_node)
+                    dt_s = 900.0
+                else:
+                    step_node = np.maximum(0.0, acc_node - prev_acc)
+                    dt_s = max(float(tk - prev_t), 1.0)
+                prev_acc = acc_node
+                prev_t = tk
+                acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
+                step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
+                t_list.append(float(tk) / 3600.0)
+                inst_list.append((float(step_elem.mean()) * 3600.0 / dt_s) if len(step_elem) else 0.0)
+                cum_list.append(float(acc_elem.mean()) if len(acc_elem) else 0.0)
+            hyeto_t_h = np.asarray(t_list, dtype=np.float64)
+            hyeto_inst_net = np.asarray(inst_list, dtype=np.float64)
+            hyeto_cum_net = np.asarray(cum_list, dtype=np.float64)
 
-                    acc_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    acc_sub_grid[valid_sub] = np.where(acc_elem <= 1.0, np.nan, acc_elem)
+    os.makedirs(out_dir, exist_ok=True)
+    cache_path = os.path.join(out_dir, "_render_cache.npz")
+    np.savez(
+        cache_path,
+        valid_mask=valid_mask,
+        valid_tris_sub=valid_tris_sub,
+        valid_sub=valid_sub,
+        ikle=ikle,
+        n0=n0,
+        n1=n1,
+        n2=n2,
+        w0=w0,
+        w1=w1,
+        w2=w2,
+        z_clean=z_clean if z_clean is not None else np.empty(0),
+        hole_mask=hole_mask if hole_mask is not None else np.empty(0, dtype=bool),
+        oh_mask=oh_mask,
+        shadow_rgba=shadow_rgba if shadow_rgba is not None else np.empty(0),
+        basemap_rgba=basemap_rgba if basemap_rgba is not None else np.empty(0),
+        rain_cell_idx=rain_cell_idx if rain_cell_idx is not None else np.empty(0, dtype=np.int64),
+        hyeto_t_h=hyeto_t_h,
+        hyeto_inst_net=hyeto_inst_net,
+        hyeto_cum_net=hyeto_cum_net,
+        **base_oh_arrays,
+    )
 
-                    step_sub_grid = np.full(inset_shape, np.nan, dtype=np.float32)
-                    step_sub_grid[valid_sub] = np.where(step_elem <= 0.1, np.nan, step_elem)
+    user_workers = cfg.get("n_workers")
+    if user_workers is not None:
+        workers = max(1, int(user_workers))
+    else:
+        workers = max(1, min((os.cpu_count() or 2) - 1, 6))
+    workers = min(workers, n_frames)
 
-                    hyeto_t_h.append(t_hours)
-                    net_mmh = (float(step_elem.mean()) * 3600.0 / dt_sec) if len(step_elem) else 0.0
-                    hyeto_inst_net.append(net_mmh)
-                    hyeto_cum_net.append(float(acc_elem.mean()) if len(acc_elem) else 0.0)
+    meta = {
+        "bounds": [float(b) for b in bounds],
+        "t0_iso": t0_dt.isoformat(),
+        "t_end_h": float(t_end_h),
+        "runoff_idx": runoff_idx,
+        "free_surf_idx": free_surf_idx,
+        "bottom_idx": bottom_idx,
+        "needed_vars": needed_vars,
+        "tpl_var_idx": tpl_var_idx,
+        "has_z_clean": z_clean is not None,
+        "has_hole_mask": hole_mask is not None,
+        "has_shadow": shadow_rgba is not None,
+        "has_basemap": basemap_rgba is not None,
+        "has_rain_cell": rain_cell_idx is not None,
+        "base_oh_keys": [k[len("base_oh_"):] for k in base_oh_arrays],
+    }
 
-                rain_sub_grid = None
-                if rain_data is not None and rain_cell_idx is not None:
-                    r_idx = int(np.searchsorted(rain_data["t_sec"], t_sec, side="left"))
-                    r_idx = max(0, min(r_idx, rain_data["n_steps"] - 1))
-                    r_vals = rain_data["int_mmh"][r_idx][rain_cell_idx]
-                    rain_sub_grid = np.where(valid_sub & (r_vals > 0.1), r_vals, np.nan).astype(np.float32)
-
-                for tpl_name, spec in tpl_specs.items():
-                    node_vals = vals_by_var[spec["var_idx"]]
-                    if idx == 1:
-                        print(
-                            f"[Python] Frame 1 [{tpl_name}] min={node_vals.min():.4f}, max={node_vals.max():.4f}",
-                            flush=True,
-                        )
-                    elem_vals = node_vals[ikle].mean(axis=1)
-                    grid = np.full(tri_idx.shape, np.nan, dtype=np.float32)
-                    sampled = elem_vals[valid_tris]
-
-                    fs_node = vals_by_var.get(free_surf_idx) if free_surf_idx is not None else None
-                    bot_node = vals_by_var.get(bottom_idx) if bottom_idx is not None else None
-
-                    if spec["apply_etape8"]:
-                        if spec["hole_mask"] is None:
-                            hmask = oh_mask.copy()
-                            if bot_node is not None:
-                                bot_sampled = bot_node[ikle].mean(axis=1)[valid_tris]
-                                hmask |= np.isfinite(z_clean) & ((z_clean - bot_sampled) > 2.0)
-                            elif fs_node is not None:
-                                bot_inferred = fs_node[ikle].mean(axis=1)[valid_tris] - sampled
-                                hmask |= np.isfinite(z_clean) & ((z_clean - bot_inferred) > 2.0)
-                            spec["hole_mask"] = hmask
-                            print(
-                                f"[Python] Anti-trous Etape 8 actif ({os.path.basename(clean_bottom_path)}) : "
-                                f"{int(np.sum(hmask & np.isfinite(z_clean)))} pixels corriges",
-                                flush=True,
-                            )
-                        sampled = apply_etape8_antihole(
-                            sampled,
-                            valid_tris,
-                            ikle,
-                            z_clean,
-                            spec["hole_mask"],
-                            fs_node=fs_node,
-                            bottom_node=bot_node,
-                        )
-                    elif spec["apply_oh_fallback"]:
-                        if spec["base_oh"] is None:
-                            spec["base_oh"] = sampled[oh_mask].copy()
-                        sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])
-
-                    sampled = np.where(sampled <= spec["min_visible"], np.nan, sampled)
-                    grid[valid_mask] = sampled
-
-                    spec["im"].set_data(grid)
-                    for (sc_prim, sc_sec), pts_dict in zip(spec["scatter_pairs"], pts_by_layer):
-                        sc_prim.set_offsets(pts_dict["primary"])
-                        if sc_sec is not None:
-                            sc_sec.set_offsets(pts_dict["secondary"])
-                    spec["time_text"].set_text(dt_str)
-
-                    if spec["bottom_im"] is not None and acc_sub_grid is not None:
-                        if spec["bottom_mode"] == "acc":
-                            spec["bottom_im"].set_data(acc_sub_grid)
-                        else:
-                            spec["bottom_im"].set_data(step_sub_grid)
-
-                    if spec["middle_im"] is not None and rain_sub_grid is not None:
-                        spec["middle_im"].set_data(rain_sub_grid)
-
-                    if spec["hyeto_obj"] is not None:
-                        hy = spec["hyeto_obj"]
-                        hy["cursor"].set_xdata([t_hours, t_hours])
-                        if hyeto_t_h:
-                            hy["line_net"].set_data(hyeto_t_h, hyeto_inst_net)
-                            hy["line_cum_net"].set_data(hyeto_t_h, hyeto_cum_net)
-                            if not hy["fixed_t_max"]:
-                                hy["ax_h"].set_xlim(0.0, max(1.0, t_hours * 1.05))
-                                hy["ax_h"].set_ylim(0.0, max(1.0, max(hyeto_inst_net) * 1.2))
-                                hy["ax_c"].set_ylim(0.0, max(5.0, max(hyeto_cum_net) * 1.15))
-
-                    out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
-                    spec["fig"].savefig(out_png, dpi=dpi)
-
-                if idx % 10 == 0 or (max_frames and idx == int(max_frames)):
-                    print(f"[Python] Frame {idx} ({dt_str})", flush=True)
-        finally:
-            for spec in tpl_specs.values():
-                plt.close(spec["fig"])
+    try:
+        if workers <= 1:
+            _render_chunk_worker(
+                {
+                    "cfg": cfg,
+                    "cache_path": cache_path,
+                    "start_idx": 0,
+                    "end_idx": n_frames,
+                    "meta": meta,
+                }
+            )
+        else:
+            print(f"[Python] Rendu parallele sur {workers} processus ({n_frames} frames)", flush=True)
+            edges = np.linspace(0, n_frames, workers + 1, dtype=int)
+            tasks = [
+                {
+                    "cfg": cfg,
+                    "cache_path": cache_path,
+                    "start_idx": int(edges[i]),
+                    "end_idx": int(edges[i + 1]),
+                    "meta": meta,
+                }
+                for i in range(workers)
+                if edges[i + 1] > edges[i]
+            ]
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_render_chunk_worker, tasks))
+    finally:
+        if os.path.exists(cache_path):
+            os.remove(cache_path)
 
 
 if __name__ == "__main__":

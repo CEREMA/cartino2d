@@ -84,6 +84,7 @@ fusion_mode <- "hstack"
 fps        <- 5L
 dpi        <- 150L
 max_frames <- NULL  # NULL = tous les pas de temps ; entier (ex: 10L) pour test rapide
+n_workers  <- NULL  # NULL = auto (min(coeurs - 1, 6)), 1L = sequentiel
 
 # Couches vectorielles temporelles (0 a N couches, en plus du .res)
 # - col_date    : colonne date (ou date+heure si col_heure = NULL)
@@ -457,6 +458,7 @@ executer_etape_video <- function() {
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
     max_frames          = if (is.null(max_frames)) NULL else as.integer(max_frames),
+    n_workers           = if (is.null(n_workers)) NULL else as.integer(n_workers),
     templates           = templates_resolved,
     couches_temporelles = couches_temporelles
   )
