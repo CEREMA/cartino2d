@@ -1,16 +1,19 @@
 """Pure-Python (no-QGIS) headless frame renderer for Cartino2D Etape 17."""
 
+import io
 import json
 import math
 import os
 import struct
 import sys
+import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.colors as mcolors
+import matplotlib.image as mpimg
 import matplotlib.patches as mpatches
 from matplotlib.path import Path as MplPath
 import matplotlib.pyplot as plt
@@ -685,7 +688,322 @@ def build_grid_lookup(tri, bounds, polygons=None, max_dim=1200):
     tri_idx = tri.get_trifinder()(xx, yy)
     in_zone = build_zone_mask(polygons, xx, yy)
     valid_mask = (tri_idx >= 0) & in_zone
-    return tri_idx, valid_mask, xx[valid_mask], yy[valid_mask]
+    return tri_idx, valid_mask, in_zone, xx[valid_mask], yy[valid_mask]
+
+
+def _box_blur_1d(arr, radius, axis):
+    """Fast 1D box blur along axis using cumulative sums."""
+    if radius <= 0 or arr.shape[axis] <= 1:
+        return arr
+    pad_w = [(0, 0)] * arr.ndim
+    pad_w[axis] = (radius, radius)
+    padded = np.pad(arr, pad_w, mode="edge")
+    zero_shape = list(padded.shape)
+    zero_shape[axis] = 1
+    cs = np.concatenate(
+        [np.zeros(zero_shape, dtype=np.float64), np.cumsum(padded, axis=axis, dtype=np.float64)],
+        axis=axis,
+    )
+    n = arr.shape[axis]
+    sl_hi = [slice(None)] * arr.ndim
+    sl_lo = [slice(None)] * arr.ndim
+    sl_hi[axis] = slice(2 * radius + 1, 2 * radius + 1 + n)
+    sl_lo[axis] = slice(0, n)
+    return (cs[tuple(sl_hi)] - cs[tuple(sl_lo)]) / float(2 * radius + 1)
+
+
+def box_blur_2d(arr, radius, passes=3):
+    """Approximate Gaussian blur on 2D or (H, W, C) array without scipy."""
+    if radius <= 0:
+        return arr.astype(np.float32)
+    out = arr.astype(np.float64, copy=True)
+    for _ in range(max(1, int(passes))):
+        out = _box_blur_1d(out, radius, axis=0)
+        out = _box_blur_1d(out, radius, axis=1)
+    return out.astype(np.float32)
+
+
+def build_outer_shadow_rgba(in_zone, radius=14, offset_xy=(7, -7), max_alpha=0.40):
+    """Build soft drop shadow outside the valid-zone polygon (transparent inside)."""
+    h, w = in_zone.shape
+    src = in_zone.astype(np.float32)
+    shifted = np.zeros((h, w), dtype=np.float32)
+    ox, oy = int(offset_xy[0]), int(offset_xy[1])
+    x_src = slice(max(0, -ox), min(w, w - ox))
+    x_dst = slice(max(0, ox), min(w, w + ox))
+    y_src = slice(max(0, -oy), min(h, h - oy))
+    y_dst = slice(max(0, oy), min(h, h + oy))
+    shifted[y_dst, x_dst] = src[y_src, x_src]
+
+    blurred = box_blur_2d(shifted, radius=radius, passes=3)
+    peak = float(blurred.max())
+    if peak > 0:
+        blurred = blurred / peak
+    alpha = np.where(in_zone, 0.0, np.clip(blurred * max_alpha, 0.0, 1.0))
+
+    rgba = np.zeros((h, w, 4), dtype=np.float32)
+    rgba[..., 0] = 0.10
+    rgba[..., 1] = 0.10
+    rgba[..., 2] = 0.10
+    rgba[..., 3] = alpha
+    return rgba
+
+
+def _transform_points_to_wgs84(xs, ys, crs_epsg):
+    """Transform 2D coordinate arrays from EPSG:crs_epsg to WGS84 (lon, lat)."""
+    if int(crs_epsg) == 4326:
+        return xs, ys
+    try:
+        from pyproj import Transformer
+
+        tr = Transformer.from_crs(f"EPSG:{int(crs_epsg)}", "EPSG:4326", always_xy=True)
+        return tr.transform(xs, ys)
+    except ImportError:
+        pass
+
+    from osgeo import osr
+
+    src_srs = osr.SpatialReference()
+    src_srs.ImportFromEPSG(int(crs_epsg))
+    dst_srs = osr.SpatialReference()
+    dst_srs.ImportFromEPSG(4326)
+    if hasattr(osr, "OAMS_TRADITIONAL_GIS_ORDER"):
+        src_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        dst_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    ct = osr.CoordinateTransformation(src_srs, dst_srs)
+    pts = np.column_stack((xs.ravel(), ys.ravel()))
+    out = np.array([ct.TransformPoint(float(x), float(y))[:2] for x, y in pts], dtype=np.float64)
+    return out[:, 0].reshape(xs.shape), out[:, 1].reshape(ys.shape)
+
+
+def _lonlat_to_tile_xy(lon, lat, zoom):
+    """Convert WGS84 lon/lat arrays to fractional WebMercator tile coordinates."""
+    lat_c = np.clip(lat, -85.05112878, 85.05112878)
+    n = 2.0 ** zoom
+    xt = (lon + 180.0) / 360.0 * n
+    lat_r = np.radians(lat_c)
+    yt = (1.0 - np.log(np.tan(lat_r) + 1.0 / np.cos(lat_r)) / math.pi) / 2.0 * n
+    return xt, yt
+
+
+def _fetch_web_basemap_rgb(bounds, grid_shape, crs_epsg, source_name):
+    """Fetch WMTS/XYZ tiles (IGN Ortho, Plan IGN, or OSM) over bounds as (H, W, 3)."""
+    xmin, xmax, ymin, ymax = bounds
+    corners_x = np.array([xmin, xmax, xmin, xmax], dtype=np.float64)
+    corners_y = np.array([ymin, ymax, ymin, ymax], dtype=np.float64)
+    lons, lats = _transform_points_to_wgs84(corners_x, corners_y, crs_epsg)
+    lon_min, lon_max = float(lons.min()), float(lons.max())
+    lat_min, lat_max = float(lats.min()), float(lats.max())
+
+    chosen = None
+    for z in range(16, 10, -1):
+        xt, yt = _lonlat_to_tile_xy(
+            np.array([lon_min, lon_max]), np.array([lat_max, lat_min]), z
+        )
+        tx0, tx1 = int(math.floor(xt[0])), int(math.floor(xt[1]))
+        ty0, ty1 = int(math.floor(yt[0])), int(math.floor(yt[1]))
+        n_tiles = (tx1 - tx0 + 1) * (ty1 - ty0 + 1)
+        if n_tiles <= 36 or z == 11:
+            chosen = (z, tx0, tx1, ty0, ty1)
+            break
+
+    z, tx0, tx1, ty0, ty1 = chosen
+    urls = {
+        "ign_ortho": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+        "ign_plan": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
+        "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    }
+    tpl = urls[source_name]
+
+    nx_tiles = tx1 - tx0 + 1
+    ny_tiles = ty1 - ty0 + 1
+    mosaic = np.ones((ny_tiles * 256, nx_tiles * 256, 3), dtype=np.float32)
+
+    for ty in range(ty0, ty1 + 1):
+        for tx in range(tx0, tx1 + 1):
+            url = tpl.format(z=z, x=tx, y=ty)
+            req = urllib.request.Request(url, headers={"User-Agent": "Cartino2D-Video/1.0"})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = resp.read()
+            tile_arr = mpimg.imread(io.BytesIO(data))
+            if tile_arr.dtype == np.uint8:
+                tile_arr = tile_arr.astype(np.float32) / 255.0
+            else:
+                tile_arr = tile_arr.astype(np.float32)
+            if tile_arr.ndim == 2:
+                tile_arr = np.stack([tile_arr] * 3, axis=-1)
+            r0 = (ty - ty0) * 256
+            c0 = (tx - tx0) * 256
+            mosaic[r0 : r0 + 256, c0 : c0 + 256, :3] = tile_arr[..., :3]
+
+    # Sample mosaic at target grid via coarse-grid coordinate transform (fast even with osr)
+    h, w = grid_shape
+    step_c = max(1, min(h, w) // 48)
+    xs_c = np.linspace(xmin, xmax, max(8, w // step_c))
+    ys_c = np.linspace(ymin, ymax, max(8, h // step_c))
+    xx_c, yy_c = np.meshgrid(xs_c, ys_c)
+    lon_c, lat_c = _transform_points_to_wgs84(xx_c, yy_c, crs_epsg)
+    xt_c, yt_c = _lonlat_to_tile_xy(lon_c, lat_c, z)
+
+    # Bilinear interpolation of fractional tile coords to full (h, w)
+    u_c = (xt_c - tx0) * 256.0
+    v_c = (yt_c - ty0) * 256.0
+    iy = np.linspace(0, u_c.shape[0] - 1, h)
+    ix = np.linspace(0, u_c.shape[1] - 1, w)
+    iy0 = np.floor(iy).astype(np.int64)
+    ix0 = np.floor(ix).astype(np.int64)
+    iy1 = np.minimum(iy0 + 1, u_c.shape[0] - 1)
+    ix1 = np.minimum(ix0 + 1, u_c.shape[1] - 1)
+    fy = (iy - iy0)[:, None]
+    fx = (ix - ix0)[None, :]
+
+    px_x = (
+        (1 - fy) * ((1 - fx) * u_c[np.ix_(iy0, ix0)] + fx * u_c[np.ix_(iy0, ix1)])
+        + fy * ((1 - fx) * u_c[np.ix_(iy1, ix0)] + fx * u_c[np.ix_(iy1, ix1)])
+    )
+    px_y = (
+        (1 - fy) * ((1 - fx) * v_c[np.ix_(iy0, ix0)] + fx * v_c[np.ix_(iy0, ix1)])
+        + fy * ((1 - fx) * v_c[np.ix_(iy1, ix0)] + fx * v_c[np.ix_(iy1, ix1)])
+    )
+    col_idx = np.clip(np.rint(px_x).astype(np.int64), 0, mosaic.shape[1] - 1)
+    row_idx = np.clip(np.rint(px_y).astype(np.int64), 0, mosaic.shape[0] - 1)
+    return mosaic[row_idx, col_idx]
+
+
+def _read_local_basemap_rgb(raster_path, bounds, grid_shape):
+    """Read a local GeoTIFF/VRT basemap resampled onto grid_shape over bounds."""
+    xmin, xmax, ymin, ymax = bounds
+    h, w = grid_shape
+    xs = np.linspace(xmin, xmax, w)
+    ys = np.linspace(ymin, ymax, h)
+    xx, yy = np.meshgrid(xs, ys)
+
+    try:
+        import rasterio
+        from rasterio.windows import from_bounds
+
+        with rasterio.open(raster_path) as src:
+            win = from_bounds(xmin, ymin, xmax, ymax, transform=src.transform)
+            win = win.round_offsets().round_lengths()
+            c0 = max(0, int(win.col_off))
+            r0 = max(0, int(win.row_off))
+            c1 = min(src.width, int(win.col_off + win.width))
+            r1 = min(src.height, int(win.row_off + win.height))
+            sub_win = rasterio.windows.Window(c0, r0, max(1, c1 - c0), max(1, r1 - r0))
+            n_bands = min(3, src.count)
+            arr = src.read(list(range(1, n_bands + 1)), window=sub_win)
+            tr = src.window_transform(sub_win)
+            cols_f, rows_f = (~tr) * (xx, yy)
+            cols = np.clip(np.rint(cols_f).astype(np.int64), 0, arr.shape[2] - 1)
+            rows = np.clip(np.rint(rows_f).astype(np.int64), 0, arr.shape[1] - 1)
+            sampled = arr[:, rows, cols].transpose(1, 2, 0).astype(np.float32)
+            if sampled.shape[2] == 1:
+                sampled = np.repeat(sampled, 3, axis=2)
+            if sampled.max() > 1.5:
+                sampled = np.clip(sampled / 255.0, 0.0, 1.0)
+            return sampled
+    except ImportError:
+        pass
+
+    from osgeo import gdal
+
+    ds = gdal.Open(raster_path, gdal.GA_ReadOnly)
+    if ds is None:
+        raise RuntimeError(f"Impossible d'ouvrir le fond de carte : {raster_path}")
+    gt = ds.GetGeoTransform()
+    inv_gt = gdal.InvGeoTransform(gt)
+    cols_f = inv_gt[0] + inv_gt[1] * xx + inv_gt[2] * yy
+    rows_f = inv_gt[3] + inv_gt[4] * xx + inv_gt[5] * yy
+    cols_all = np.rint(cols_f).astype(np.int64)
+    rows_all = np.rint(rows_f).astype(np.int64)
+    c0 = max(0, int(cols_all.min()) - 2)
+    r0 = max(0, int(rows_all.min()) - 2)
+    c1 = min(ds.RasterXSize, int(cols_all.max()) + 3)
+    r1 = min(ds.RasterYSize, int(rows_all.max()) + 3)
+    rw = max(1, c1 - c0)
+    rh = max(1, r1 - r0)
+    n_bands = min(3, ds.RasterCount)
+    bands = [ds.GetRasterBand(b + 1).ReadAsArray(c0, r0, rw, rh).astype(np.float32) for b in range(n_bands)]
+    cols = np.clip(cols_all - c0, 0, rw - 1)
+    rows = np.clip(rows_all - r0, 0, rh - 1)
+    sampled = np.stack([b[rows, cols] for b in bands], axis=-1)
+    if sampled.shape[2] == 1:
+        sampled = np.repeat(sampled, 3, axis=2)
+    if sampled.max() > 1.5:
+        sampled = np.clip(sampled / 255.0, 0.0, 1.0)
+    return sampled
+
+
+def build_hillshade_rgb(z_grid, dx_px, dy_px):
+    """Compute a soft neutral-grey terrain hillshade RGB (H, W, 3) from elevation grid."""
+    filled = z_grid.astype(np.float64, copy=True)
+    nan_mask = ~np.isfinite(filled)
+    if np.all(nan_mask):
+        return np.full(z_grid.shape + (3,), 0.90, dtype=np.float32)
+    if np.any(nan_mask):
+        filled[nan_mask] = float(np.nanmedian(filled))
+    gy, gx = np.gradient(filled, dy_px, dx_px)
+    slope = np.arctan(np.hypot(gx, gy))
+    aspect = np.arctan2(-gx, gy)
+    az = math.radians(315.0)
+    alt = math.radians(45.0)
+    hs = math.sin(alt) * np.cos(slope) + math.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    hs = np.clip(hs, 0.0, 1.0)
+    grey = (0.62 + 0.33 * hs).astype(np.float32)
+    return np.stack([grey, grey, grey], axis=-1)
+
+
+def build_basemap_rgba(
+    bounds, in_zone, valid_mask, z_clean, crs_epsg,
+    source="auto", fond_carte_file=None, blur_radius=2, alpha=0.55
+):
+    """Build blurred, desaturated basemap RGBA clipped strictly inside in_zone."""
+    if source == "none" and not fond_carte_file:
+        return None
+
+    h, w = in_zone.shape
+    rgb = None
+    used_source = None
+
+    if fond_carte_file:
+        try:
+            rgb = _read_local_basemap_rgb(fond_carte_file, bounds, (h, w))
+            used_source = os.path.basename(fond_carte_file)
+        except Exception as exc:
+            print(f"[Python] Avertissement fond local : {exc}", flush=True)
+
+    if rgb is None and source in ("auto", "ign_ortho", "ign_plan", "osm"):
+        try_order = ["ign_ortho", "ign_plan", "osm"] if source == "auto" else [source]
+        for web_src in try_order:
+            try:
+                rgb = _fetch_web_basemap_rgb(bounds, (h, w), crs_epsg, web_src)
+                used_source = web_src
+                break
+            except Exception as exc:
+                print(f"[Python] Fond '{web_src}' indisponible ({exc})", flush=True)
+
+    if rgb is None and z_clean is not None and source in ("auto", "hillshade"):
+        xmin, xmax, ymin, ymax = bounds
+        z_grid = np.full((h, w), np.nan, dtype=np.float64)
+        z_grid[valid_mask] = z_clean
+        rgb = build_hillshade_rgb(z_grid, (xmax - xmin) / max(w, 1), (ymax - ymin) / max(h, 1))
+        used_source = "hillshade_mnt"
+
+    if rgb is None:
+        return None
+
+    # Soften contrast/saturation so flood colors pop cleanly
+    luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    rgb = 0.60 * rgb + 0.40 * luma[..., None]
+    rgb = np.clip(0.82 * rgb + 0.18, 0.0, 1.0)
+    if blur_radius > 0:
+        rgb = box_blur_2d(rgb, radius=int(blur_radius), passes=2)
+
+    rgba = np.zeros((h, w, 4), dtype=np.float32)
+    rgba[..., :3] = np.clip(rgb, 0.0, 1.0)
+    rgba[..., 3] = np.where(in_zone, float(alpha), 0.0)
+    print(f"[Python] Fond de carte actif : {used_source} (flou={blur_radius}px)", flush=True)
+    return rgba
 
 
 def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
@@ -949,7 +1267,8 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
 
 def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
-    bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None
+    bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None,
+    shadow_rgba=None, basemap_rgba=None, logo_img=None
 ):
     """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
     xmin, xmax, ymin, ymax = bounds
@@ -959,11 +1278,31 @@ def init_template_canvas(
     map_w = max(4.5, min(11.0, map_h * dx / dy))
     legend_w = 2.6
     fig_w = map_w + legend_w
-    fig_h = map_h + 0.8
+    fig_h = map_h + 0.85
 
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=int(dpi))
     fig.patch.set_facecolor("white")
-    ax.set_facecolor("#f3f3f3")
+    ax.set_facecolor("white")
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    if shadow_rgba is not None:
+        ax.imshow(
+            shadow_rgba,
+            origin="lower",
+            extent=[xmin, xmax, ymin, ymax],
+            interpolation="bilinear",
+            zorder=1,
+        )
+
+    if basemap_rgba is not None:
+        ax.imshow(
+            basemap_rgba,
+            origin="lower",
+            extent=[xmin, xmax, ymin, ymax],
+            interpolation="bilinear",
+            zorder=2,
+        )
 
     init_grid = np.full(grid_shape, np.nan, dtype=np.float32)
     if style_info is not None:
@@ -974,7 +1313,7 @@ def init_template_canvas(
             cmap=style_info["cmap"],
             norm=style_info["norm"],
             interpolation="nearest",
-            zorder=2,
+            zorder=3,
         )
     else:
         im = ax.imshow(
@@ -983,11 +1322,11 @@ def init_template_canvas(
             extent=[xmin, xmax, ymin, ymax],
             cmap="viridis",
             interpolation="nearest",
-            zorder=2,
+            zorder=3,
         )
 
     for ext, _ in polygons or []:
-        ax.plot(ext[:, 0], ext[:, 1], color="#666666", linewidth=0.7, alpha=0.8, zorder=4)
+        ax.plot(ext[:, 0], ext[:, 1], color="#1a1a1a", linewidth=1.3, alpha=0.95, zorder=5)
 
     palette_pts = ["#e31a1c", "#1f77b4", "#ff7f0e", "#984ea3"]
     scatter_pairs = []
@@ -1035,9 +1374,15 @@ def init_template_canvas(
     ax.set_xticks([])
     ax.set_yticks([])
 
+    if logo_img is not None:
+        ax_logo = fig.add_axes([0.015, 0.912, 0.27, 0.075])
+        ax_logo.imshow(logo_img)
+        ax_logo.axis("off")
+
     if titre_evt:
-        fig.suptitle(titre_evt, fontsize=13, fontweight="bold", x=0.03, y=0.97, ha="left")
-    time_text = ax.set_title("", loc="right", fontsize=11, fontweight="bold", color="#222222", pad=6)
+        title_x = 0.30 if logo_img is not None else 0.03
+        fig.suptitle(titre_evt, fontsize=12.5, fontweight="bold", x=title_x, y=0.962, ha="left")
+    time_text = ax.set_title("", loc="right", fontsize=11, fontweight="bold", color="#222222", pad=4)
 
     draw_scale_bar(ax, xmin, xmax, ymin, ymax)
 
@@ -1063,7 +1408,7 @@ def init_template_canvas(
             title_fontsize=9,
         )
 
-    fig.subplots_adjust(left=0.02, right=right_margin, top=0.90, bottom=0.03)
+    fig.subplots_adjust(left=0.02, right=right_margin, top=0.88, bottom=0.03)
 
     bottom_im = None
     middle_im = None
@@ -1135,6 +1480,12 @@ def main():
             flush=True,
         )
 
+    logo_img = None
+    logo_path = cfg.get("logo_file")
+    if logo_path and os.path.exists(logo_path):
+        logo_img = mpimg.imread(logo_path)
+        print(f"[Python] Logo charge : {os.path.basename(logo_path)}", flush=True)
+
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
         t_end_sec = read_serafin_end_time(fh, header, max_frames=max_frames)
@@ -1161,7 +1512,7 @@ def main():
                 float(header["y"].max()),
             )
 
-        tri_idx, valid_mask, xx_valid, yy_valid = build_grid_lookup(
+        tri_idx, valid_mask, in_zone, xx_valid, yy_valid = build_grid_lookup(
             tri, bounds, polygons=polygons, max_dim=1200
         )
         valid_tris = tri_idx[valid_mask]
@@ -1182,6 +1533,19 @@ def main():
                 f"(fs_idx={free_surf_idx}, bottom_idx={bottom_idx})",
                 flush=True,
             )
+
+        shadow_rgba = build_outer_shadow_rgba(in_zone) if polygons else None
+        basemap_rgba = build_basemap_rgba(
+            bounds=bounds,
+            in_zone=in_zone,
+            valid_mask=valid_mask,
+            z_clean=z_clean,
+            crs_epsg=int(cfg.get("crs_epsg", 2154)),
+            source=cfg.get("basemap_source", "auto"),
+            fond_carte_file=cfg.get("fond_carte_file"),
+            blur_radius=int(cfg.get("basemap_blur", 2)),
+            alpha=float(cfg.get("basemap_alpha", 0.55)),
+        )
 
         runoff_idx = None
         if cfg.get("show_runoff_inset", False):
@@ -1254,6 +1618,9 @@ def main():
                 inset_shape=inset_shape,
                 rain_data=rain_data,
                 t_end_h=t_end_h,
+                shadow_rgba=shadow_rgba,
+                basemap_rgba=basemap_rgba,
+                logo_img=logo_img,
             )
             ds_low = (tpl_cfg.get("dataset") or "").lower()
             is_depth_tpl = (

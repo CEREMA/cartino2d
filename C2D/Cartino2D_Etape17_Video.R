@@ -30,6 +30,21 @@ show_runoff_inset <- TRUE
 runoff_var        <- "ACC RUNOFF"
 pluie_file        <- NULL
 
+# Habillage visuel : logo Cerema, fond de carte floute et ombre portee
+# - logo_file       : logo en haut a gauche (NULL = aucun logo)
+# - basemap_source  : "auto" (IGN Ortho -> Plan IGN -> OSM -> hillshade MNT),
+#                     "ign_ortho", "ign_plan", "osm", "hillshade", "none"
+# - fond_carte_file : raster local (GeoTIFF/VRT) prioritaire si renseigne
+# - basemap_blur    : rayon de flou en pixels (0 = net)
+# - basemap_alpha   : opacite du fond de carte (0..1)
+# - crs_epsg        : code EPSG du maillage (defaut 2154 = Lambert 93)
+logo_file       <- "C2D/_Cartino2D_Qml_et_autre/VIDEOS/Logo RF Cerema horizontal.jpg"
+basemap_source  <- "auto"
+fond_carte_file <- NULL
+basemap_blur    <- 2L
+basemap_alpha   <- 0.55
+crs_epsg        <- 2154L
+
 # Moteur de rendu :
 # - "python" : Python pur (numpy + matplotlib, sans QGIS, rapide)
 # - "pyqgis" : QGIS headless avec template .qpt
@@ -405,6 +420,9 @@ executer_etape_video <- function() {
     NULL
   }
 
+  logo_resolved <- resolve_resource_path(logo_file, script_dir)
+  fond_resolved <- resolve_resource_path(fond_carte_file, script_dir)
+
   templates_resolved <- lapply(templates, function(tpl) {
     tpl$qml <- resolve_resource_path(tpl$qml, script_dir)
     tpl
@@ -429,6 +447,12 @@ executer_etape_video <- function() {
     show_runoff_inset   = isTRUE(show_runoff_inset),
     runoff_var          = runoff_var,
     pluie_file          = pluie_path,
+    logo_file           = logo_resolved,
+    basemap_source      = basemap_source,
+    fond_carte_file     = fond_resolved,
+    basemap_blur        = as.integer(basemap_blur),
+    basemap_alpha       = as.numeric(basemap_alpha),
+    crs_epsg            = as.integer(crs_epsg),
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
