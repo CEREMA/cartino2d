@@ -138,6 +138,115 @@ def iter_serafin_frames(fh, header, var_indices, max_frames=None):
             break
 
 
+def try_match_variable_index(var_names, candidates):
+    """Return first matching variable index among candidates, or None."""
+    for target in candidates:
+        t_low = target.strip().lower()
+        for idx, name in enumerate(var_names):
+            if name.strip().lower() == t_low:
+                return idx
+        for idx, name in enumerate(var_names):
+            if t_low in name.strip().lower():
+                return idx
+    return None
+
+
+def sample_raster_at_points(raster_path, xs, ys):
+    """Sample band 1 of a GeoTIFF/GPKG/VRT raster at (xs, ys) coordinates."""
+    if not raster_path:
+        return None
+    if not os.path.exists(raster_path):
+        raise FileNotFoundError(f"Raster introuvable : {raster_path}")
+
+    try:
+        import rasterio
+        from rasterio.windows import from_bounds
+
+        with rasterio.open(raster_path) as src:
+            win = from_bounds(
+                float(xs.min()) - 10.0,
+                float(ys.min()) - 10.0,
+                float(xs.max()) + 10.0,
+                float(ys.max()) + 10.0,
+                transform=src.transform,
+            )
+            win = win.round_offsets().round_lengths()
+            col_off = max(0, int(win.col_off))
+            row_off = max(0, int(win.row_off))
+            col_end = min(src.width, int(win.col_off + win.width))
+            row_end = min(src.height, int(win.row_off + win.height))
+            sub_win = rasterio.windows.Window(
+                col_off, row_off, max(1, col_end - col_off), max(1, row_end - row_off)
+            )
+            arr = src.read(1, window=sub_win).astype(np.float64)
+            tr = src.window_transform(sub_win)
+            inv = ~tr
+            cols_f, rows_f = inv * (xs, ys)
+            cols = np.rint(cols_f).astype(np.int64)
+            rows = np.rint(rows_f).astype(np.int64)
+            out = np.full(len(xs), np.nan, dtype=np.float64)
+            in_b = (rows >= 0) & (rows < arr.shape[0]) & (cols >= 0) & (cols < arr.shape[1])
+            out[in_b] = arr[rows[in_b], cols[in_b]]
+            nodata = src.nodata
+            if nodata is not None:
+                out[out == nodata] = np.nan
+            out[np.abs(out) > 1e20] = np.nan
+            return out
+    except ImportError:
+        pass
+
+    from osgeo import gdal
+
+    ds = gdal.Open(raster_path, gdal.GA_ReadOnly)
+    if ds is None:
+        raise RuntimeError(f"Impossible d'ouvrir le raster : {raster_path}")
+    gt = ds.GetGeoTransform()
+    inv_gt = gdal.InvGeoTransform(gt)
+    band = ds.GetRasterBand(1)
+    nodata = band.GetNoDataValue()
+
+    cols_f = inv_gt[0] + inv_gt[1] * xs + inv_gt[2] * ys
+    rows_f = inv_gt[3] + inv_gt[4] * xs + inv_gt[5] * ys
+    cols_all = np.rint(cols_f).astype(np.int64)
+    rows_all = np.rint(rows_f).astype(np.int64)
+
+    c0 = max(0, int(cols_all.min()) - 2)
+    r0 = max(0, int(rows_all.min()) - 2)
+    c1 = min(ds.RasterXSize, int(cols_all.max()) + 3)
+    r1 = min(ds.RasterYSize, int(rows_all.max()) + 3)
+    w = max(1, c1 - c0)
+    h = max(1, r1 - r0)
+    arr = band.ReadAsArray(c0, r0, w, h).astype(np.float64)
+
+    cols = cols_all - c0
+    rows = rows_all - r0
+    out = np.full(len(xs), np.nan, dtype=np.float64)
+    in_b = (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+    out[in_b] = arr[rows[in_b], cols[in_b]]
+    if nodata is not None:
+        out[out == nodata] = np.nan
+    out[np.abs(out) > 1e20] = np.nan
+    return out
+
+
+def apply_etape8_antihole(
+    sampled, valid_tris, ikle, z_clean, hole_mask, fs_node=None, bottom_node=None
+):
+    """Recompute water depth inside dug-hole mask as max(FREE SURFACE - z_clean, 0)."""
+    active = hole_mask & np.isfinite(z_clean)
+    if not np.any(active):
+        return sampled
+    if fs_node is not None:
+        fs_vals = fs_node[ikle].mean(axis=1)[valid_tris]
+    elif bottom_node is not None:
+        fs_vals = bottom_node[ikle].mean(axis=1)[valid_tris] + sampled
+    else:
+        return sampled
+    out = sampled.copy()
+    out[active] = np.maximum(0.0, fs_vals[active] - z_clean[active])
+    return out
+
+
 def match_variable_index(var_names, target_name):
     """Find variable index matching target_name (exact then substring, case-insensitive)."""
     if not target_name:
@@ -1058,6 +1167,22 @@ def main():
         valid_tris = tri_idx[valid_mask]
         oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
 
+        clean_bottom_path = cfg.get("bottom_clean_file") or cfg.get("mnt_nat_file")
+        free_surf_idx = try_match_variable_index(
+            header["var_names"], ["FREE SURFACE", "SURFACE LIBRE"]
+        )
+        bottom_idx = try_match_variable_index(
+            header["var_names"], ["BOTTOM", "FOND"]
+        )
+        z_clean = None
+        if clean_bottom_path and (free_surf_idx is not None or bottom_idx is not None):
+            z_clean = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
+            print(
+                f"[Python] Anti-trous Etape 8 : {os.path.basename(clean_bottom_path)} charge "
+                f"(fs_idx={free_surf_idx}, bottom_idx={bottom_idx})",
+                flush=True,
+            )
+
         runoff_idx = None
         if cfg.get("show_runoff_inset", False):
             try:
@@ -1086,6 +1211,13 @@ def main():
         needed_vars = []
         if runoff_idx is not None:
             needed_vars.append(runoff_idx)
+        if z_clean is not None:
+            if free_surf_idx is not None and free_surf_idx not in needed_vars:
+                needed_vars.append(free_surf_idx)
+            elif bottom_idx is not None and bottom_idx not in needed_vars:
+                needed_vars.append(bottom_idx)
+            if bottom_idx is not None and bottom_idx not in needed_vars:
+                needed_vars.append(bottom_idx)
 
         for tpl_idx, (tpl_name, tpl_cfg) in enumerate(cfg["templates"].items()):
             v_idx = match_variable_index(header["var_names"], tpl_cfg.get("dataset"))
@@ -1124,9 +1256,11 @@ def main():
                 t_end_h=t_end_h,
             )
             ds_low = (tpl_cfg.get("dataset") or "").lower()
-            apply_oh = np.any(oh_mask) and (
+            is_depth_tpl = (
                 "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
             )
+            apply_etape8 = is_depth_tpl and (z_clean is not None)
+            apply_oh_fallback = is_depth_tpl and (not apply_etape8) and np.any(oh_mask)
             print(
                 f"[Python] Template '{tpl_name}' -> variable '{header['var_names'][v_idx]}'",
                 flush=True,
@@ -1134,7 +1268,9 @@ def main():
             tpl_specs[tpl_name] = {
                 "var_idx": v_idx,
                 "min_visible": style_info["min_visible"] if style_info else -np.inf,
-                "apply_oh": apply_oh,
+                "apply_etape8": apply_etape8,
+                "apply_oh_fallback": apply_oh_fallback,
+                "hole_mask": None,
                 "base_oh": None,
                 "frames_dir": frames_dir,
                 "fig": fig,
@@ -1213,7 +1349,34 @@ def main():
                     grid = np.full(tri_idx.shape, np.nan, dtype=np.float32)
                     sampled = elem_vals[valid_tris]
 
-                    if spec["apply_oh"]:
+                    fs_node = vals_by_var.get(free_surf_idx) if free_surf_idx is not None else None
+                    bot_node = vals_by_var.get(bottom_idx) if bottom_idx is not None else None
+
+                    if spec["apply_etape8"]:
+                        if spec["hole_mask"] is None:
+                            hmask = oh_mask.copy()
+                            if bot_node is not None:
+                                bot_sampled = bot_node[ikle].mean(axis=1)[valid_tris]
+                                hmask |= np.isfinite(z_clean) & ((z_clean - bot_sampled) > 2.0)
+                            elif fs_node is not None:
+                                bot_inferred = fs_node[ikle].mean(axis=1)[valid_tris] - sampled
+                                hmask |= np.isfinite(z_clean) & ((z_clean - bot_inferred) > 2.0)
+                            spec["hole_mask"] = hmask
+                            print(
+                                f"[Python] Anti-trous Etape 8 actif ({os.path.basename(clean_bottom_path)}) : "
+                                f"{int(np.sum(hmask & np.isfinite(z_clean)))} pixels corriges",
+                                flush=True,
+                            )
+                        sampled = apply_etape8_antihole(
+                            sampled,
+                            valid_tris,
+                            ikle,
+                            z_clean,
+                            spec["hole_mask"],
+                            fs_node=fs_node,
+                            bottom_node=bot_node,
+                        )
+                    elif spec["apply_oh_fallback"]:
                         if spec["base_oh"] is None:
                             spec["base_oh"] = sampled[oh_mask].copy()
                         sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])

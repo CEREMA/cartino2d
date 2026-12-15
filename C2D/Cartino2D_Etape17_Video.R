@@ -14,10 +14,14 @@ out_dir  <- "D:/Cartino2D/MonCalcul/video_out"
 # NULL = recherche auto de Step_Cartino2d_2_Valid_Calcul.gpkg/.shp pres du .res
 valid_zone_file <- NULL
 
-# Ouvrages hydrauliques (anti-trous Option B : H(t) - H(0) dans les buffers)
-# NULL = recherche auto de OuvHydrau_PtDebFin.shp/.gpkg pres du .res
-ouv_hydrau_file  <- NULL
-ouv_hydrau_buf_m <- 15
+# Ouvrages hydrauliques (anti-trous Etape 8 : max(FREE SURFACE - Bottom_clean, 0))
+# - ouv_hydrau_file   : NULL = recherche auto de OuvHydrau_PtDebFin.shp/.gpkg
+# - bottom_clean_file : NULL = recherche auto de *_Bottom_m.gpkg (rebouche Etape 8)
+# - mnt_nat_file      : NULL = recherche auto de MNT.vrt / *_MNT.vrt (repli)
+ouv_hydrau_file   <- NULL
+ouv_hydrau_buf_m  <- 15
+bottom_clean_file <- NULL
+mnt_nat_file      <- NULL
 
 # Encarts pluie/ruissellement (palette Meteo-France) :
 # - ACC RUNOFF (cumul) + RUNOFF (lame/pas) + carte pluie brute + hyetogramme
@@ -334,6 +338,30 @@ detect_nearby_vector <- function(user_file = NULL, res_path = NULL, candidates =
   NULL
 }
 
+detect_nearby_pattern <- function(user_file = NULL, res_path = NULL, patterns = character(0), label = "fichier") {
+  if (!is.null(user_file) && nzchar(user_file)) {
+    if (!file.exists(user_file)) {
+      stop(label, " introuvable : ", user_file)
+    }
+    return(normalizePath(user_file, winslash = "/"))
+  }
+  if (!is.null(res_path)) {
+    res_dir <- dirname(res_path)
+    sub_dirs <- list.dirs(res_dir, recursive = FALSE, full.names = TRUE)
+    search_dirs <- unique(c(res_dir, sub_dirs, dirname(res_dir)))
+    for (pat in patterns) {
+      for (d in search_dirs) {
+        if (!dir.exists(d)) next
+        hits <- list.files(d, pattern = pat, full.names = TRUE)
+        if (length(hits) > 0L) {
+          return(normalizePath(hits[1L], winslash = "/"))
+        }
+      }
+    }
+  }
+  NULL
+}
+
 executer_etape_video <- function() {
   if (!file.exists(res_file)) {
     stop("Fichier .res introuvable : ", res_file)
@@ -354,6 +382,16 @@ executer_etape_video <- function() {
     ouv_hydrau_file, res_file,
     c("OuvHydrau_PtDebFin.shp", "OuvHydrau_PtDebFin.gpkg"),
     "ouv_hydrau_file"
+  )
+  bottom_clean_path <- detect_nearby_pattern(
+    bottom_clean_file, res_file,
+    c("_Bottom_m\\.gpkg$", "_Bottom_m\\.tif$"),
+    "bottom_clean_file"
+  )
+  mnt_nat_path <- detect_nearby_pattern(
+    mnt_nat_file, res_file,
+    c("^MNT\\.vrt$", "_MNT\\.vrt$"),
+    "mnt_nat_file"
   )
   rain_txt_name <- paste0(tools::file_path_sans_ext(basename(res_file)), ".txt")
   pluie_path  <- detect_nearby_vector(
@@ -386,6 +424,8 @@ executer_etape_video <- function() {
     valid_zone_file     = zone_path,
     ouv_hydrau_file     = oh_path,
     ouv_hydrau_buf_m    = as.numeric(ouv_hydrau_buf_m),
+    bottom_clean_file   = bottom_clean_path,
+    mnt_nat_file        = mnt_nat_path,
     show_runoff_inset   = isTRUE(show_runoff_inset),
     runoff_var          = runoff_var,
     pluie_file          = pluie_path,
