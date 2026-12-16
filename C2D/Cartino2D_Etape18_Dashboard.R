@@ -40,6 +40,11 @@ crs_epsg  <- 2154L
 do_alter   <- TRUE
 alter_vars <- c("WATER DEPTH", "SCALAR FLOWRATE", "FREE SURFACE", "BOTTOM")
 
+# Mode de rendu des couches HSF / HWH :
+# - "png"   : rasters PNG 8-bit indexes (tres leger, resolution MNTFinal >= 1 m)
+# - "webgl" : rendu GPU direct des triangles du maillage (nettete infinie au zoom, type Crayfish)
+mode_rendu <- "png"
+
 # Format du livrable :
 # - TRUE  : un seul fichier dashboard.html autonome (images embarquees en base64)
 # - FALSE : dashboard.html leger + dashboard_data.js + dossier overlays/
@@ -350,6 +355,7 @@ executer_etape_dashboard <- function() {
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     fps_defaut          = as.integer(fps_defaut),
+    mode_rendu          = mode_rendu,
     standalone_html     = isTRUE(standalone_html),
     max_frames          = if (is.null(max_frames)) NULL else as.integer(max_frames),
     n_workers           = if (is.null(n_workers)) NULL else as.integer(n_workers),

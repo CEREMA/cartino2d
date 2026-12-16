@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import zlib
 
 import numpy as np
 from PIL import Image
@@ -212,6 +213,112 @@ def build_mf_palette(mode):
         "legend_title": mf["title"],
         "legend": legend_items,
     }
+
+
+def build_webgl_mesh_geometry(x_nodes, y_nodes, ikle, crs_epsg, polygons=None):
+    """Clip mesh triangles to polygons, normalize to EPSG:3857 [0..1], and pack zlib+b64 buffers."""
+    if polygons:
+        cx = np.mean(x_nodes[ikle], axis=1)
+        cy = np.mean(y_nodes[ikle], axis=1)
+        keep_tris = build_zone_mask(polygons, cx, cy)
+        active_tris = ikle[keep_tris] if np.any(keep_tris) else ikle
+    else:
+        active_tris = ikle
+
+    orig_node_idx, inv_idx = np.unique(active_tris.ravel(), return_inverse=True)
+    compact_ikle = inv_idx.reshape(-1, 3).astype(np.uint32)
+    node_x = np.asarray(x_nodes[orig_node_idx], dtype=np.float64)
+    node_y = np.asarray(y_nodes[orig_node_idx], dtype=np.float64)
+
+    mx, my = transform_xy(node_x, node_y, crs_epsg, 3857)
+    mx_min, mx_max = float(np.min(mx)), float(np.max(mx))
+    my_min, my_max = float(np.min(my)), float(np.max(my))
+    mx_span = max(mx_max - mx_min, 1.0)
+    my_span = max(my_max - my_min, 1.0)
+
+    lons_c, lats_c = transform_xy([mx_min, mx_max], [my_min, my_max], 3857, 4326)
+    bounds_wgs84 = [
+        [float(lats_c[0]), float(lons_c[0])],
+        [float(lats_c[1]), float(lons_c[1])],
+    ]
+
+    u = ((mx - mx_min) / mx_span).astype(np.float32)
+    v = ((my - my_min) / my_span).astype(np.float32)
+    pos_bytes = np.column_stack([u, v]).astype(np.float32).tobytes()
+    idx_bytes = compact_ikle.astype(np.uint32).tobytes()
+
+    return {
+        "orig_node_idx": orig_node_idx,
+        "node_x": node_x,
+        "node_y": node_y,
+        "n_nodes": int(len(orig_node_idx)),
+        "n_tris": int(len(compact_ikle)),
+        "merc_bounds": [mx_min, my_min, mx_max, my_max],
+        "bounds_wgs84": bounds_wgs84,
+        "pos_b64": base64.b64encode(zlib.compress(pos_bytes, level=6)).decode("ascii"),
+        "idx_b64": base64.b64encode(zlib.compress(idx_bytes, level=6)).decode("ascii"),
+    }
+
+
+def build_webgl_palette_rgba256(style_info):
+    """Build 256-entry RGBA palette and quantization metadata matching QML discrete bins."""
+    boundaries = np.asarray(style_info["norm"].boundaries, dtype=np.float64)
+    finite_colors = list(style_info["cmap"].colors)
+    over_color = tuple(style_info["cmap"].get_over())
+    n_finite = len(finite_colors)
+    n_bins = max(1, n_finite + 1)
+    buckets = max(1, 248 // n_bins)
+
+    rgba_flat = [0, 0, 0, 0] * 256
+    for j, rgba in enumerate(finite_colors):
+        rgb = [int(round(max(0.0, min(1.0, c)) * 255)) for c in rgba[:3]]
+        start_i = 1 + j * buckets
+        end_i = min(256, start_i + buckets)
+        for idx in range(start_i, end_i):
+            rgba_flat[idx * 4 : idx * 4 + 4] = [rgb[0], rgb[1], rgb[2], 255]
+
+    over_rgb = [int(round(max(0.0, min(1.0, c)) * 255)) for c in over_color[:3]]
+    over_start = min(255, 1 + n_finite * buckets)
+    for idx in range(over_start, 256):
+        rgba_flat[idx * 4 : idx * 4 + 4] = [over_rgb[0], over_rgb[1], over_rgb[2], 255]
+
+    legend_items = []
+    for rgba, lbl in style_info["legend_entries"]:
+        r, g, b = [int(round(max(0.0, min(1.0, c)) * 255)) for c in rgba[:3]]
+        legend_items.append({"color": f"#{r:02x}{g:02x}{b:02x}", "label": str(lbl)})
+
+    return {
+        "boundaries": boundaries,
+        "min_visible": float(style_info["min_visible"]),
+        "n_finite": n_finite,
+        "buckets": buckets,
+        "palette_rgba256": rgba_flat,
+        "legend_title": style_info["legend_title"],
+        "legend": legend_items,
+    }
+
+
+def quantize_nodal_to_uint8(vals_1d, boundaries, min_visible, n_finite, buckets):
+    """Piecewise-linear quantization of nodal values to uint8 (0 = transparent)."""
+    vals = np.asarray(vals_1d, dtype=np.float64)
+    out = np.zeros(vals.shape[0], dtype=np.uint8)
+    vis = np.isfinite(vals) & (vals > float(min_visible))
+    if not np.any(vis):
+        return out
+
+    for j in range(n_finite):
+        lo = float(boundaries[j])
+        hi = float(boundaries[j + 1])
+        m = vis & (vals >= lo) & (vals < hi)
+        if np.any(m):
+            frac = (vals[m] - lo) / max(hi - lo, 1e-12)
+            q = 1 + j * buckets + np.clip(np.floor(frac * buckets), 0, buckets - 1)
+            out[m] = np.clip(q, 1, 255).astype(np.uint8)
+
+    m_over = vis & (vals >= float(boundaries[-1]))
+    if np.any(m_over):
+        out[m_over] = min(255, 1 + n_finite * buckets)
+    return out
 
 
 def build_qml_palette(style_info):
@@ -617,6 +724,175 @@ def _export_chunk_worker(worker_args):
     return frames_meta
 
 
+def _export_webgl_chunk_worker(worker_args):
+    """Export zlib+b64 quantized nodal frames (+ optional rain PNGs) for a chunk."""
+    cfg = worker_args["cfg"]
+    cache_path = worker_args["cache_path"]
+    start_idx = int(worker_args["start_idx"])
+    end_idx = int(worker_args["end_idx"])
+    meta = worker_args["meta"]
+
+    res_file = cfg["res_file"]
+    out_dir = cfg["out_dir"]
+    rain_data = load_spatial_rain_txt(cfg.get("pluie_file")) if meta["has_rain_data"] else None
+
+    with np.load(cache_path) as zf:
+        orig_node_idx = zf["orig_node_idx"]
+        z_clean = zf["z_clean"] if meta["has_z_clean"] else None
+        hole_mask = zf["hole_mask"] if meta["has_hole_mask"] else None
+        oh_mask = zf["oh_mask"]
+        base_oh_map = {k: zf[f"base_oh_{k}"] for k in meta["base_oh_keys"]}
+        ikle = zf["ikle"] if meta["has_subgrid"] else None
+        valid_sub = zf["valid_sub"] if meta["has_subgrid"] else None
+        valid_tris_sub = zf["valid_tris_sub"] if meta["has_subgrid"] else None
+        rain_cell_idx = zf["rain_cell_idx"] if meta["has_rain_cell"] else None
+
+    inset_shape = tuple(valid_sub.shape) if valid_sub is not None else None
+    free_surf_idx = meta["free_surf_idx"]
+    bottom_idx = meta["bottom_idx"]
+    depth_idx = meta["depth_idx"]
+    runoff_idx = meta["runoff_idx"]
+    needed_vars = meta["needed_vars"]
+
+    tpl_specs = {}
+    for tpl_name, tpl_cfg in cfg["templates"].items():
+        style_info = parse_qml_colormap(tpl_cfg["qml"])
+        wpal = build_webgl_palette_rgba256(style_info)
+        ds_low = (tpl_cfg.get("dataset") or "").lower()
+        is_depth_tpl = "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
+        is_flow_tpl = "flowrate" in ds_low or "debit" in ds_low or "hsf" in tpl_name.lower()
+        tpl_specs[tpl_name] = {
+            "var_idx": meta["tpl_var_idx"][tpl_name],
+            "boundaries": wpal["boundaries"],
+            "min_visible": wpal["min_visible"],
+            "n_finite": wpal["n_finite"],
+            "buckets": wpal["buckets"],
+            "is_depth": is_depth_tpl,
+            "is_flow": is_flow_tpl,
+            "apply_etape8": (is_depth_tpl or is_flow_tpl) and (z_clean is not None) and (hole_mask is not None),
+            "apply_oh_fallback": (is_depth_tpl or is_flow_tpl) and (z_clean is None) and (tpl_name in base_oh_map),
+            "base_oh": base_oh_map.get(tpl_name),
+        }
+
+    rain_specs = {}
+    if runoff_idx is not None and valid_sub is not None:
+        for rkey, rmode in (("ACC_RUNOFF", "acc"), ("RUNOFF", "runoff_step")):
+            rpal = build_mf_palette(rmode)
+            rdir = os.path.join(out_dir, "overlays", rkey)
+            os.makedirs(rdir, exist_ok=True)
+            rain_specs[rkey] = {**rpal, "ov_dir": rdir}
+    if rain_data is not None and rain_cell_idx is not None and valid_sub is not None:
+        rpal = build_mf_palette("rain_inst")
+        rdir = os.path.join(out_dir, "overlays", "PLUIE_BRUTE")
+        os.makedirs(rdir, exist_ok=True)
+        rain_specs["PLUIE_BRUTE"] = {**rpal, "ov_dir": rdir}
+
+    t0_dt = datetime.fromisoformat(meta["t0_iso"])
+    frames_meta = []
+    frames_b64 = {k: [] for k in tpl_specs}
+
+    with open(res_file, "rb") as fh:
+        header = read_serafin_header(fh)
+        data_start, frame_bytes, _ = get_serafin_layout(fh, header)
+
+        prev_acc_vals = None
+        if runoff_idx is not None and start_idx > 0:
+            _, prev_vals = read_serafin_frame_at(
+                fh, data_start, frame_bytes, header, start_idx - 1, [runoff_idx]
+            )
+            if runoff_idx in prev_vals:
+                prev_acc_vals = prev_vals[runoff_idx] * 1000.0
+
+        for frame_idx in range(start_idx, end_idx):
+            idx = frame_idx + 1
+            t_sec, vals_by_var = read_serafin_frame_at(
+                fh, data_start, frame_bytes, header, frame_idx, needed_vars
+            )
+            if t_sec is None:
+                break
+
+            dt_cur = t0_dt + timedelta(seconds=float(t_sec))
+            dt_str = dt_cur.strftime("%d/%m/%Y %H:%M")
+            frames_meta.append(
+                {
+                    "idx": idx,
+                    "t_sec": round(float(t_sec), 1),
+                    "t_h": round(float(t_sec) / 3600.0, 4),
+                    "dt_str": dt_str,
+                }
+            )
+
+            fs_vals = vals_by_var[free_surf_idx][orig_node_idx] if free_surf_idx is not None else None
+            bot_vals = vals_by_var[bottom_idx][orig_node_idx] if bottom_idx is not None else None
+            depth_vals = vals_by_var[depth_idx][orig_node_idx] if depth_idx is not None else None
+
+            for tpl_name, spec in tpl_specs.items():
+                sampled = vals_by_var[spec["var_idx"]][orig_node_idx].astype(np.float64, copy=True)
+                if spec["apply_etape8"]:
+                    if spec["is_depth"]:
+                        sampled = apply_etape8_antihole(
+                            sampled, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
+                        )
+                    elif spec["is_flow"]:
+                        sampled = apply_etape8_antihole_hsf(
+                            sampled, depth_vals, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
+                        )
+                elif spec["apply_oh_fallback"]:
+                    sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])
+
+                q_u8 = quantize_nodal_to_uint8(
+                    sampled, spec["boundaries"], spec["min_visible"], spec["n_finite"], spec["buckets"]
+                )
+                frames_b64[tpl_name].append(
+                    base64.b64encode(zlib.compress(q_u8.tobytes(), level=6)).decode("ascii")
+                )
+
+            if "ACC_RUNOFF" in rain_specs and runoff_idx is not None:
+                acc_node = vals_by_var[runoff_idx] * 1000.0
+                step_node = (
+                    np.zeros_like(acc_node)
+                    if prev_acc_vals is None
+                    else np.maximum(0.0, acc_node - prev_acc_vals)
+                )
+                prev_acc_vals = acc_node.copy()
+
+                acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
+                step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
+
+                sp_acc = rain_specs["ACC_RUNOFF"]
+                u8_acc = classify_to_uint8(
+                    acc_elem, valid_sub, inset_shape, sp_acc["boundaries"], sp_acc["min_visible"]
+                )
+                save_indexed_png(
+                    u8_acc, sp_acc["palette_768"], os.path.join(sp_acc["ov_dir"], f"frame_{idx:05d}.png")
+                )
+
+                sp_step = rain_specs["RUNOFF"]
+                u8_step = classify_to_uint8(
+                    step_elem, valid_sub, inset_shape, sp_step["boundaries"], sp_step["min_visible"]
+                )
+                save_indexed_png(
+                    u8_step, sp_step["palette_768"], os.path.join(sp_step["ov_dir"], f"frame_{idx:05d}.png")
+                )
+
+            if "PLUIE_BRUTE" in rain_specs and rain_data is not None:
+                r_idx = int(np.searchsorted(rain_data["t_sec"], t_sec, side="left"))
+                r_idx = max(0, min(r_idx, rain_data["n_steps"] - 1))
+                r_valid = rain_data["int_mmh"][r_idx][rain_cell_idx][valid_sub]
+                sp_pl = rain_specs["PLUIE_BRUTE"]
+                u8_pl = classify_to_uint8(
+                    r_valid, valid_sub, inset_shape, sp_pl["boundaries"], sp_pl["min_visible"]
+                )
+                save_indexed_png(
+                    u8_pl, sp_pl["palette_768"], os.path.join(sp_pl["ov_dir"], f"frame_{idx:05d}.png")
+                )
+
+            if idx % 20 == 0 or idx == end_idx:
+                print(f"[Python] WebGL frame {idx} ({dt_str})", flush=True)
+
+    return {"frames_meta": frames_meta, "frames_b64": frames_b64}
+
+
 DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -676,6 +952,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   .map-pane.hidden { display: none; }
   .leaflet-container { width: 100%; height: 100%; background: #f8fafc; }
   .leaflet-image-layer.crisp-overlay { image-rendering: pixelated; image-rendering: crisp-edges; }
+  .gl-overlay { position: absolute; left: 0; top: 0; pointer-events: none; }
   .basemap-bw .leaflet-tile-pane { filter: grayscale(100%) brightness(1.08) contrast(0.92); }
 
   .map-badge {
@@ -871,6 +1148,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   const tplKeys = Object.keys(D.templates);
   const rainKeys = Object.keys(D.rain_layers || {});
+  const isWebGL = (D.render_mode === "webgl" && !!D.webgl);
   const mapsWrap = document.getElementById("mapsWrap");
   const maps = {};
   const baseLayers = {};
@@ -878,11 +1156,157 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const ovStandby = {};
   const rainActive = {};
   const rainStandby = {};
+  const glState = {};
   const markerPools = {};
   let currentOpacity = 0.85;
   let activeRainKey = "none";
   let rainTarget = "mini";
   let syncLock = false;
+  let glReady = false;
+  const glFrameCache = new Map();
+
+  async function inflateZlibB64(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const ds = new DecompressionStream("deflate");
+    const writer = ds.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const buf = await new Response(ds.readable).arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  function createWebGLRenderer(mapObj, tplKey, paletteRgba, posF32, idxU32) {
+    const glPane = mapObj.createPane("webglPane");
+    glPane.style.zIndex = 385;
+    glPane.style.pointerEvents = "none";
+    const cvs = document.createElement("canvas");
+    cvs.className = "gl-overlay";
+    glPane.appendChild(cvs);
+
+    let gl = cvs.getContext("webgl2", { alpha: true, premultipliedAlpha: false, antialias: false });
+    let isWebGL2 = !!gl;
+    if (!gl) {
+      gl = cvs.getContext("webgl", { alpha: true, premultipliedAlpha: false, antialias: false });
+      if (!gl || !gl.getExtension("OES_element_index_uint")) {
+        return null;
+      }
+    }
+
+    const vsSrc = `
+      attribute vec2 aPos;
+      attribute float aVal;
+      uniform vec4 uView;
+      varying float vVal;
+      void main() {
+        float nx = ((aPos.x - uView.x) / uView.z) * 2.0 - 1.0;
+        float ny = ((aPos.y - uView.y) / uView.w) * 2.0 - 1.0;
+        gl_Position = vec4(nx, ny, 0.0, 1.0);
+        vVal = aVal;
+      }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      uniform sampler2D uPalette;
+      uniform float uOpacity;
+      varying float vVal;
+      void main() {
+        float idx = floor(vVal * 255.0 + 0.5);
+        if (idx < 0.5) discard;
+        vec4 col = texture2D(uPalette, vec2((idx + 0.5) / 256.0, 0.5));
+        if (col.a < 0.01) discard;
+        gl_FragColor = vec4(col.rgb, uOpacity);
+      }
+    `;
+    function compileSh(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compileSh(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compileSh(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const posBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, posF32, gl.STATIC_DRAW);
+    const aPosLoc = gl.getAttribLocation(prog, "aPos");
+    gl.enableVertexAttribArray(aPosLoc);
+    gl.vertexAttribPointer(aPosLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const valBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, valBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(posF32.length / 2), gl.DYNAMIC_DRAW);
+    const aValLoc = gl.getAttribLocation(prog, "aVal");
+    gl.enableVertexAttribArray(aValLoc);
+    gl.vertexAttribPointer(aValLoc, 1, gl.UNSIGNED_BYTE, true, 0, 0);
+
+    const idxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxU32, gl.STATIC_DRAW);
+
+    const palTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, palTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(
+      gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(paletteRgba)
+    );
+
+    const uViewLoc = gl.getUniformLocation(prog, "uView");
+    const uOpacityLoc = gl.getUniformLocation(prog, "uOpacity");
+    const uPaletteLoc = gl.getUniformLocation(prog, "uPalette");
+    gl.uniform1i(uPaletteLoc, 0);
+
+    return {
+      gl, cvs, valBuf, prog, uViewLoc, uOpacityLoc, nIdx: idxU32.length, isWebGL2
+    };
+  }
+
+  function drawWebGL(k) {
+    if (!isWebGL || !glReady || !glState[k] || !maps[k]) return;
+    const st = glState[k];
+    const m = maps[k];
+    const sz = m.getSize();
+    if (sz.x <= 0 || sz.y <= 0) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = Math.max(1, Math.round(sz.x * dpr));
+    const ch = Math.max(1, Math.round(sz.y * dpr));
+    if (st.cvs.width !== cw || st.cvs.height !== ch) {
+      st.cvs.width = cw;
+      st.cvs.height = ch;
+    }
+    st.cvs.style.width = sz.x + "px";
+    st.cvs.style.height = sz.y + "px";
+    L.DomUtil.setPosition(st.cvs, m.containerPointToLayerPoint([0, 0]));
+
+    const b = m.getBounds();
+    const sw = L.CRS.EPSG3857.project(b.getSouthWest());
+    const ne = L.CRS.EPSG3857.project(b.getNorthEast());
+    const mb = D.webgl.merc_bounds;
+    const mSpanX = Math.max(mb[2] - mb[0], 1.0);
+    const mSpanY = Math.max(mb[3] - mb[1], 1.0);
+    const uMin = (sw.x - mb[0]) / mSpanX;
+    const vMin = (sw.y - mb[1]) / mSpanY;
+    const uSpan = (ne.x - sw.x) / mSpanX;
+    const vSpan = (ne.y - sw.y) / mSpanY;
+
+    const gl = st.gl;
+    gl.viewport(0, 0, cw, ch);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(st.prog);
+    gl.uniform4f(st.uViewLoc, uMin, vMin, uSpan, vSpan);
+    gl.uniform1f(st.uOpacityLoc, currentOpacity);
+    gl.drawElements(gl.TRIANGLES, st.nIdx, gl.UNSIGNED_INT, 0);
+  }
 
   const rainSelect = document.getElementById("rainLayerSelect");
   const rainTargetSelect = document.getElementById("rainTargetSelect");
@@ -1021,11 +1445,13 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     L.control.scale({ imperial: false, metric: true }).addTo(m);
 
-    const url0 = frameUrl(k, 0, D.templates[k].dir);
     rainActive[k] = L.imageOverlay("", mapBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
     rainStandby[k] = L.imageOverlay("", mapBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
-    ovActive[k] = L.imageOverlay(url0, mapBounds, { opacity: currentOpacity, className: "crisp-overlay" }).addTo(m);
-    ovStandby[k] = L.imageOverlay(url0, mapBounds, { opacity: 0, className: "crisp-overlay" }).addTo(m);
+    if (!isWebGL) {
+      const url0 = frameUrl(k, 0, D.templates[k].dir);
+      ovActive[k] = L.imageOverlay(url0, mapBounds, { opacity: currentOpacity, className: "crisp-overlay" }).addTo(m);
+      ovStandby[k] = L.imageOverlay(url0, mapBounds, { opacity: 0, className: "crisp-overlay" }).addTo(m);
+    }
 
     // Pre-create markers once for smooth timeline scrubbing
     const mPool = [];
@@ -1046,7 +1472,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     markerPools[k] = mPool;
 
-    m.on("move zoom moveend zoomend", () => syncFrom(k));
+    m.on("move zoom moveend zoomend resize", () => {
+      syncFrom(k);
+      if (isWebGL) drawWebGL(k);
+    });
     maps[k] = m;
   });
 
@@ -1104,19 +1533,27 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const imgCache = new Map();
 
   function preloadAround(idx) {
-    if (D.frames_b64) return;
     for (let d = 0; d <= 5; d++) {
       const fi = idx + d;
       if (fi >= D.frames.length) break;
-      for (const k of tplKeys) {
-        const u = frameUrl(k, fi, D.templates[k].dir);
-        if (!imgCache.has(u)) {
-          const im = new Image();
-          im.src = u;
-          imgCache.set(u, im);
+      if (isWebGL) {
+        for (const k of tplKeys) {
+          const cacheKey = k + "_" + fi;
+          if (!glFrameCache.has(cacheKey) && D.webgl.frames[k] && D.webgl.frames[k][fi]) {
+            inflateZlibB64(D.webgl.frames[k][fi]).then((arr) => glFrameCache.set(cacheKey, arr));
+          }
+        }
+      } else if (!D.frames_b64) {
+        for (const k of tplKeys) {
+          const u = frameUrl(k, fi, D.templates[k].dir);
+          if (!imgCache.has(u)) {
+            const im = new Image();
+            im.src = u;
+            imgCache.set(u, im);
+          }
         }
       }
-      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
+      if (!D.frames_b64 && activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
         const ur = frameUrl(activeRainKey, fi, D.rain_layers[activeRainKey].dir);
         if (!imgCache.has(ur)) {
           const imr = new Image();
@@ -1232,7 +1669,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ctx.fillText("Hyetogramme (Brut Cyan / Net Magenta)", pl, 10);
   }
 
-  function setFrame(idx) {
+  async function setFrame(idx) {
     if (!D.frames.length) return;
     curFrame = Math.max(0, Math.min(idx, D.frames.length - 1));
     const fr = D.frames[curFrame];
@@ -1242,17 +1679,32 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById("hourCounter").textContent = "t = " + fr.t_h.toFixed(2) + " h";
 
     for (const k of tplKeys) {
-      const url = frameUrl(k, curFrame, D.templates[k].dir);
-      const act = ovActive[k];
-      const stby = ovStandby[k];
-      if (stby) {
-        stby.setUrl(url);
-        stby.setOpacity(currentOpacity);
-        if (act) act.setOpacity(0);
-        ovActive[k] = stby;
-        ovStandby[k] = act;
-      } else if (act) {
-        act.setUrl(url);
+      if (isWebGL && glReady && glState[k]) {
+        const cacheKey = k + "_" + curFrame;
+        let arr = glFrameCache.get(cacheKey);
+        if (!arr && D.webgl.frames[k] && D.webgl.frames[k][curFrame]) {
+          arr = await inflateZlibB64(D.webgl.frames[k][curFrame]);
+          glFrameCache.set(cacheKey, arr);
+        }
+        if (arr) {
+          const st = glState[k];
+          st.gl.bindBuffer(st.gl.ARRAY_BUFFER, st.valBuf);
+          st.gl.bufferSubData(st.gl.ARRAY_BUFFER, 0, arr);
+          drawWebGL(k);
+        }
+      } else if (!isWebGL) {
+        const url = frameUrl(k, curFrame, D.templates[k].dir);
+        const act = ovActive[k];
+        const stby = ovStandby[k];
+        if (stby) {
+          stby.setUrl(url);
+          stby.setOpacity(currentOpacity);
+          if (act) act.setOpacity(0);
+          ovActive[k] = stby;
+          ovStandby[k] = act;
+        } else if (act) {
+          act.setUrl(url);
+        }
       }
 
       const showRainOnK = (
@@ -1316,7 +1768,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     currentOpacity = parseInt(e.target.value, 10) / 100.0;
     document.getElementById("opacityVal").textContent = e.target.value + "%";
     for (const k of tplKeys) {
-      if (ovActive[k]) ovActive[k].setOpacity(currentOpacity);
+      if (isWebGL) drawWebGL(k);
+      else if (ovActive[k]) ovActive[k].setOpacity(currentOpacity);
     }
   };
 
@@ -1402,6 +1855,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
         const visKey = (v === "both" ? tplKeys[0] : v);
         syncFrom(visKey);
+        if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
       }, 60);
     };
   });
@@ -1414,16 +1868,23 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       syncLock = false;
     }
     syncFrom(tplKeys[0]);
+    if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
   };
 
   const drawer = document.getElementById("intervDrawer");
   document.getElementById("btnToggleInterv").onclick = () => {
     drawer.classList.toggle("collapsed");
-    setTimeout(() => tplKeys.forEach((k) => maps[k].invalidateSize()), 60);
+    setTimeout(() => {
+      tplKeys.forEach((k) => maps[k].invalidateSize());
+      if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
+    }, 60);
   };
   document.getElementById("btnCloseInterv").onclick = () => {
     drawer.classList.add("collapsed");
-    setTimeout(() => tplKeys.forEach((k) => maps[k].invalidateSize()), 60);
+    setTimeout(() => {
+      tplKeys.forEach((k) => maps[k].invalidateSize());
+      if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
+    }, 60);
   };
 
   document.getElementById("hyetoCanvas").onclick = (e) => {
@@ -1447,7 +1908,24 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     else if (e.code === "ArrowLeft") setFrame(curFrame - 1);
   });
 
-  setFrame(0);
+  (async function boot() {
+    if (isWebGL) {
+      const [posBytes, idxBytes] = await Promise.all([
+        inflateZlibB64(D.webgl.pos_b64),
+        inflateZlibB64(D.webgl.idx_b64)
+      ]);
+      const posF32 = new Float32Array(posBytes.buffer, posBytes.byteOffset, posBytes.byteLength / 4);
+      const idxU32 = new Uint32Array(idxBytes.buffer, idxBytes.byteOffset, idxBytes.byteLength / 4);
+      tplKeys.forEach((k) => {
+        const pal = D.webgl.palettes[k];
+        if (pal) {
+          glState[k] = createWebGLRenderer(maps[k], k, pal, posF32, idxU32);
+        }
+      });
+      glReady = true;
+    }
+    await setFrame(0);
+  })();
 })();
 </script>
 </body>
@@ -1472,9 +1950,9 @@ def _encode_layer_frames_b64(out_dir, layer_rel_dir, frames_meta):
 def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
-    standalone_html=True, rain_layers_meta=None
+    standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None
 ):
-    """Write standalone dashboard.html (embedded data + base64 overlays) or linked files."""
+    """Write standalone dashboard.html or linked files supporting PNG and WebGL modes."""
     os.makedirs(out_dir, exist_ok=True)
     logo_data_uri = None
     if logo_file and os.path.exists(logo_file):
@@ -1487,6 +1965,7 @@ def write_dashboard_files(
     payload = {
         "titre_evt": str(titre_evt or "Cartino2D").replace("\\n", "\n"),
         "fps_defaut": int(fps_defaut),
+        "render_mode": render_mode,
         "bounds_wgs84": bounds_wgs84,
         "valid_zone_rings": _polygons_to_wgs84_coords(polygons, crs_epsg),
         "frames": frames_meta,
@@ -1496,11 +1975,14 @@ def write_dashboard_files(
         "hyeto": hyeto_dict,
         "logo_data_uri": logo_data_uri,
     }
+    if render_mode == "webgl" and webgl_data is not None:
+        payload["webgl"] = webgl_data
 
     if standalone_html:
         frames_b64 = {}
-        for k, t_info in templates_meta.items():
-            frames_b64[k] = _encode_layer_frames_b64(out_dir, t_info["dir"], frames_meta)
+        if render_mode != "webgl":
+            for k, t_info in templates_meta.items():
+                frames_b64[k] = _encode_layer_frames_b64(out_dir, t_info["dir"], frames_meta)
         for rk, r_info in (rain_layers_meta or {}).items():
             frames_b64[rk] = _encode_layer_frames_b64(out_dir, r_info["dir"], frames_meta)
         payload["frames_b64"] = frames_b64
@@ -1540,6 +2022,9 @@ def main():
     out_dir = cfg["out_dir"]
     crs_epsg = int(cfg.get("crs_epsg", 2154))
     max_frames = cfg.get("max_frames")
+    mode_rendu = str(cfg.get("mode_rendu", "png")).strip().lower()
+    if mode_rendu not in ("png", "webgl"):
+        raise ValueError(f"mode_rendu inconnu : {mode_rendu} (attendu: 'png' ou 'webgl')")
 
     polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
     oh_pts = load_point_coords(cfg.get("ouv_hydrau_file"))
@@ -1569,37 +2054,66 @@ def main():
                 float(header["y"].max()),
             )
 
-        res_source_path = (
-            cfg.get("mnt_final_file") or cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
-        )
-        raw_res_m = get_raster_resolution_m(res_source_path) if res_source_path else None
-        target_res_m = max(1.0, raw_res_m) if raw_res_m is not None else None
-        (
-            _tri_idx,
-            valid_mask,
-            _in_zone,
-            xx_valid,
-            yy_valid,
-            bounds_wgs84,
-            dx_ground,
-            x_src,
-            y_src,
-        ) = build_mercator_grid_lookup(
-            tri, bounds_src, crs_epsg, polygons=polygons, res_m=target_res_m
-        )
-        grid_ny, grid_nx = valid_mask.shape
-        print(
-            f"[Python] Grille dashboard : {grid_nx}x{grid_ny} px "
-            f"(res={dx_ground / grid_nx:.2f} m/px)",
-            flush=True,
-        )
+        runoff_idx = None
+        if cfg.get("show_runoff_inset", False):
+            try:
+                runoff_idx = match_variable_index(header["var_names"], cfg.get("runoff_var", "ACC RUNOFF"))
+            except KeyError:
+                runoff_idx = None
 
-        valid_tris = _tri_idx[valid_mask]
-        n0, n1, n2, w0, w1, w2 = compute_barycentric_weights(
-            header["x"], header["y"], ikle, valid_tris, xx_valid, yy_valid
-        )
-        oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
+        webgl_geom = None
+        if mode_rendu == "webgl":
+            webgl_geom = build_webgl_mesh_geometry(
+                header["x"], header["y"], ikle, crs_epsg, polygons=polygons
+            )
+            bounds_wgs84 = webgl_geom["bounds_wgs84"]
+            orig_node_idx = webgl_geom["orig_node_idx"]
+            eval_x = webgl_geom["node_x"]
+            eval_y = webgl_geom["node_y"]
+            print(
+                f"[Python] Mode WebGL maillage : {webgl_geom['n_nodes']} noeuds, "
+                f"{webgl_geom['n_tris']} triangles",
+                flush=True,
+            )
+            if runoff_idx is not None or rain_data is not None:
+                _tri_idx, valid_mask, _, _, _, _, _, x_src, y_src = build_mercator_grid_lookup(
+                    tri, bounds_src, crs_epsg, polygons=polygons, max_dim=260
+                )
+                grid_ny = valid_mask.shape[0]
+            else:
+                _tri_idx = valid_mask = x_src = y_src = None
+                grid_ny = 0
+        else:
+            res_source_path = (
+                cfg.get("mnt_final_file") or cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+            )
+            raw_res_m = get_raster_resolution_m(res_source_path) if res_source_path else None
+            target_res_m = max(1.0, raw_res_m) if raw_res_m is not None else None
+            (
+                _tri_idx,
+                valid_mask,
+                _in_zone,
+                eval_x,
+                eval_y,
+                bounds_wgs84,
+                dx_ground,
+                x_src,
+                y_src,
+            ) = build_mercator_grid_lookup(
+                tri, bounds_src, crs_epsg, polygons=polygons, res_m=target_res_m
+            )
+            grid_ny, grid_nx = valid_mask.shape
+            print(
+                f"[Python] Grille dashboard : {grid_nx}x{grid_ny} px "
+                f"(res={dx_ground / grid_nx:.2f} m/px)",
+                flush=True,
+            )
+            valid_tris = _tri_idx[valid_mask]
+            n0, n1, n2, w0, w1, w2 = compute_barycentric_weights(
+                header["x"], header["y"], ikle, valid_tris, eval_x, eval_y
+            )
 
+        oh_mask = build_oh_mask(eval_x, eval_y, oh_pts, oh_buf_m)
         clean_bottom_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
         free_surf_idx = try_match_variable_index(header["var_names"], ["FREE SURFACE", "SURFACE LIBRE"])
         bottom_idx = try_match_variable_index(header["var_names"], ["BOTTOM", "FOND"])
@@ -1608,7 +2122,7 @@ def main():
         )
         z_clean = None
         if clean_bottom_path and (free_surf_idx is not None or bottom_idx is not None):
-            z_clean = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
+            z_clean = sample_raster_at_points(clean_bottom_path, eval_x, eval_y)
 
         tpl_var_idx = {}
         needed_vars = []
@@ -1616,15 +2130,22 @@ def main():
             for vi in (free_surf_idx, bottom_idx, depth_idx):
                 if vi is not None and vi not in needed_vars:
                     needed_vars.append(vi)
+        if runoff_idx is not None and runoff_idx not in needed_vars:
+            needed_vars.append(runoff_idx)
 
         templates_meta = {}
+        webgl_palettes = {}
         for tpl_name, tpl_cfg in cfg["templates"].items():
             v_idx = match_variable_index(header["var_names"], tpl_cfg.get("dataset"))
             tpl_var_idx[tpl_name] = v_idx
             if v_idx not in needed_vars:
                 needed_vars.append(v_idx)
             style_info = parse_qml_colormap(tpl_cfg["qml"])
-            pal = build_qml_palette(style_info)
+            if mode_rendu == "webgl":
+                pal = build_webgl_palette_rgba256(style_info)
+                webgl_palettes[tpl_name] = pal["palette_rgba256"]
+            else:
+                pal = build_qml_palette(style_info)
             templates_meta[tpl_name] = {
                 "title": pal["legend_title"],
                 "dir": f"overlays/{tpl_name}",
@@ -1632,16 +2153,20 @@ def main():
             }
 
         _, f0_vals = read_serafin_frame_at(fh, data_start, frame_bytes, header, 0, needed_vars)
-        bot0 = (
-            interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
-            if (bottom_idx is not None and bottom_idx in f0_vals)
-            else None
-        )
+        if bottom_idx is not None and bottom_idx in f0_vals:
+            bot0 = (
+                f0_vals[bottom_idx][orig_node_idx]
+                if mode_rendu == "webgl"
+                else interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+            )
+        else:
+            bot0 = None
+
         n_healed = 0
         if free_surf_idx is not None or bottom_idx is not None:
             if z_clean is not None or (bot0 is not None and len(oh_pts) > 0):
                 z_clean, n_healed = heal_oh_z_clean(
-                    z_clean, bot0, xx_valid, yy_valid, oh_pts, oh_buf_m
+                    z_clean, bot0, eval_x, eval_y, oh_pts, oh_buf_m
                 )
 
         hole_mask = None
@@ -1651,8 +2176,9 @@ def main():
                 hole_mask |= np.isfinite(z_clean) & ((z_clean - bot0) > 2.0)
             n_oh_corr = int(np.sum(hole_mask & np.isfinite(z_clean)))
             src_lbl = os.path.basename(clean_bottom_path) if clean_bottom_path else "BOTTOM+rim"
+            unit_lbl = "noeuds" if mode_rendu == "webgl" else "pixels"
             print(
-                f"[Python] Anti-trous Etape 8 OH actif (HWH + HSF) : {n_oh_corr} pixels corriges "
+                f"[Python] Anti-trous Etape 8 OH actif (HWH + HSF) : {n_oh_corr} {unit_lbl} corriges "
                 f"(source={src_lbl}, rebouches_auto={n_healed})",
                 flush=True,
             )
@@ -1679,24 +2205,19 @@ def main():
                     or "debit" in ds_low
                     or "hsf" in tpl_name.lower()
                 ):
-                    s0 = interp_nodal(f0_vals[v_idx], n0, n1, n2, w0, w1, w2)
+                    s0 = (
+                        f0_vals[v_idx][orig_node_idx]
+                        if mode_rendu == "webgl"
+                        else interp_nodal(f0_vals[v_idx], n0, n1, n2, w0, w1, w2)
+                    )
                     base_oh_arrays[f"base_oh_{tpl_name}"] = s0[oh_mask].copy()
-
-        runoff_idx = None
-        if cfg.get("show_runoff_inset", False):
-            try:
-                runoff_idx = match_variable_index(header["var_names"], cfg.get("runoff_var", "ACC RUNOFF"))
-                if runoff_idx not in needed_vars:
-                    needed_vars.append(runoff_idx)
-            except KeyError:
-                runoff_idx = None
 
         rain_layers_meta = {}
         valid_sub = None
         valid_tris_sub = None
         rain_cell_idx = None
-        if runoff_idx is not None or rain_data is not None:
-            sub_step = max(1, grid_ny // 260)
+        if (runoff_idx is not None or rain_data is not None) and valid_mask is not None:
+            sub_step = 1 if mode_rendu == "webgl" else max(1, grid_ny // 260)
             tri_sub = _tri_idx[::sub_step, ::sub_step]
             valid_sub = valid_mask[::sub_step, ::sub_step]
             valid_tris_sub = tri_sub[valid_sub]
@@ -1755,16 +2276,17 @@ def main():
             }
 
     cache_path = os.path.join(out_dir, "_dash_static_cache.npz")
-    save_kwargs = {
-        "valid_mask": valid_mask,
-        "n0": n0,
-        "n1": n1,
-        "n2": n2,
-        "w0": w0,
-        "w1": w1,
-        "w2": w2,
-        "oh_mask": oh_mask,
-    }
+    save_kwargs = {"oh_mask": oh_mask}
+    if mode_rendu == "webgl":
+        save_kwargs["orig_node_idx"] = orig_node_idx
+    else:
+        save_kwargs["valid_mask"] = valid_mask
+        save_kwargs["n0"] = n0
+        save_kwargs["n1"] = n1
+        save_kwargs["n2"] = n2
+        save_kwargs["w0"] = w0
+        save_kwargs["w1"] = w1
+        save_kwargs["w2"] = w2
     if z_clean is not None:
         save_kwargs["z_clean"] = z_clean
     if hole_mask is not None:
@@ -1800,12 +2322,16 @@ def main():
     else:
         n_workers = max(1, min(int(req_workers), max(1, n_frames)))
 
+    worker_fn = _export_webgl_chunk_worker if mode_rendu == "webgl" else _export_chunk_worker
     frames_meta = []
+    webgl_frames_b64 = {k: [] for k in templates_meta}
     try:
         if n_workers <= 1 or n_frames <= 4:
-            frames_meta = _export_chunk_worker(
-                {"cfg": cfg, "cache_path": cache_path, "start_idx": 0, "end_idx": n_frames, "meta": meta}
-            )
+            res_list = [
+                worker_fn(
+                    {"cfg": cfg, "cache_path": cache_path, "start_idx": 0, "end_idx": n_frames, "meta": meta}
+                )
+            ]
         else:
             chunk = int(math.ceil(n_frames / float(n_workers)))
             tasks = [
@@ -1819,11 +2345,30 @@ def main():
                 for s in range(0, n_frames, chunk)
             ]
             with ProcessPoolExecutor(max_workers=n_workers) as pool:
-                for part in pool.map(_export_chunk_worker, tasks):
-                    frames_meta.extend(part)
+                res_list = list(pool.map(worker_fn, tasks))
+
+        for part in res_list:
+            if mode_rendu == "webgl":
+                frames_meta.extend(part["frames_meta"])
+                for k in webgl_frames_b64:
+                    webgl_frames_b64[k].extend(part["frames_b64"].get(k, []))
+            else:
+                frames_meta.extend(part)
     finally:
         if os.path.exists(cache_path):
             os.remove(cache_path)
+
+    webgl_data = None
+    if mode_rendu == "webgl":
+        webgl_data = {
+            "n_nodes": webgl_geom["n_nodes"],
+            "n_tris": webgl_geom["n_tris"],
+            "merc_bounds": webgl_geom["merc_bounds"],
+            "pos_b64": webgl_geom["pos_b64"],
+            "idx_b64": webgl_geom["idx_b64"],
+            "palettes": webgl_palettes,
+            "frames": webgl_frames_b64,
+        }
 
     html_path, _ = write_dashboard_files(
         out_dir=out_dir,
@@ -1839,8 +2384,10 @@ def main():
         logo_file=cfg.get("logo_file"),
         standalone_html=bool(cfg.get("standalone_html", True)),
         rain_layers_meta=rain_layers_meta,
+        render_mode=mode_rendu,
+        webgl_data=webgl_data,
     )
-    print(f"[Python] Dashboard genere : {html_path} ({len(frames_meta)} pas)", flush=True)
+    print(f"[Python] Dashboard ({mode_rendu}) genere : {html_path} ({len(frames_meta)} pas)", flush=True)
 
 
 if __name__ == "__main__":
