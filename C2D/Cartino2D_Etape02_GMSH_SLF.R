@@ -751,7 +751,10 @@ Etape2_Fr_CN_SLF=function()
   #     Ex: Une pluie shyreg de 72h passe en 2-3h avec cette option
   # Maintenant les 2 exports sont réalisés dès le début pour permettre à l'utilisateur de revenir sur ses choix ensuite
   
-  if (file.exists(paste0(dsnlayerC,"/","CN",".csv"))==F | file.exists(paste0(dsnlayerC,"/","Friction",".csv"))==F)
+  has_cn_spatial <- file.exists(file.path(dsnlayerC, "CN.csv")) || file.exists(file.path(dsnlayerC, "CN.tif"))
+  has_fr_spatial <- file.exists(file.path(dsnlayerC, "Friction.csv")) || file.exists(file.path(dsnlayerC, "Friction.tif"))
+
+  if (!has_cn_spatial || !has_fr_spatial)
   {
     options( "digits"=7, "scipen"=0)
     
@@ -766,19 +769,27 @@ Etape2_Fr_CN_SLF=function()
     # pts_tmp=pts
     # pts[,5]=as.numeric(contour$Friction)
     
-    if (file.exists(paste0(dsnlayerC,"/","Friction",".csv"))==F)
+    if (!has_fr_spatial)
     {
+      val_fr <- suppressWarnings(as.numeric(contour$Friction))
+      if (is.na(val_fr)) {
+        stop("Friction spatialisee introuvable (ni Friction.tif ni Friction.csv) et contour$Friction non numerique : ", contour$Friction)
+      }
       Export_GRD(paste0(dsnlayerC,"\\",nom_maillage,"_friction.grd"),
                  paste(num[1],num[2]),
-                 c(coord_data[,c(1,2,3)],as.numeric(contour$Friction)),
+                 c(coord_data[,c(1,2,3)],val_fr),
                  element_data)
     }
     
-    if (file.exists(paste0(dsnlayerC,"/","CN",".csv"))==F)
+    if (!has_cn_spatial)
     {
+      val_cn <- suppressWarnings(as.numeric(contour$CN))
+      if (is.na(val_cn)) {
+        stop("CN spatialise introuvable (ni CN.tif ni CN.csv) et contour$CN non numerique : ", contour$CN)
+      }
       Export_GRD(paste0(dsnlayerC,"\\",nom_maillage,"_CN.grd"),
                  paste(num[1],num[2]),
-                 c(coord_data[,c(1,2,3)],as.numeric(contour$CN)),
+                 c(coord_data[,c(1,2,3)],val_cn),
                  element_data)
       
       if(CN_100)
