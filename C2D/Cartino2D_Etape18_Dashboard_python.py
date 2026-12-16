@@ -729,6 +729,28 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     border: 1px solid var(--border); position: relative; flex-shrink: 0; overflow: hidden;
   }
   #hyetoCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+  .rain-mini-card {
+    position: absolute; bottom: 36px; left: 12px; z-index: 820;
+    background: rgba(255, 255, 255, 0.95); color: #0f172a;
+    border: 1px solid #cbd5e1; border-radius: 7px; padding: 7px 9px;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
+    display: none; gap: 8px; align-items: stretch; pointer-events: auto;
+  }
+  .rain-mini-main { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .rain-mini-title { font-weight: 700; font-size: 11px; color: #0f172a; white-space: nowrap; }
+  .rain-mini-box {
+    position: relative; width: 170px; height: 140px;
+    background: #f8fafc; border: 1px solid #94a3b8; border-radius: 4px; overflow: hidden;
+  }
+  .rain-mini-box img, .rain-mini-box svg {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  }
+  .rain-mini-box img { image-rendering: pixelated; image-rendering: crisp-edges; }
+  .rain-mini-leg {
+    font-size: 9.5px; display: flex; flex-direction: column; justify-content: center;
+    max-height: 175px; overflow-y: auto; border-left: 1px solid #e2e8f0; padding-left: 7px;
+  }
 </style>
 </head>
 <body>
@@ -768,6 +790,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <select id="rainLayerSelect">
         <option value="none" selected>Aucun</option>
       </select>
+      <select id="rainTargetSelect" title="Emplacement de la couche Pluie/Runoff">
+        <option value="mini" selected>Miniature (bas-gauche)</option>
+        <option value="HSF">Sur HSF (gauche)</option>
+        <option value="HWH">Sur HWH (droite)</option>
+        <option value="both">Sur les 2 cartes</option>
+      </select>
     </div>
     <div class="tb-group">
       <span class="tb-label">Vitesse :</span>
@@ -788,6 +816,16 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   <div class="workspace">
     <div class="maps-wrap" id="mapsWrap"></div>
+    <div class="rain-mini-card" id="rainMiniCard">
+      <div class="rain-mini-main">
+        <div class="rain-mini-title" id="rainMiniTitle"></div>
+        <div class="rain-mini-box" id="rainMiniBox">
+          <svg id="rainMiniSvg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+          <img id="rainMiniImg" alt="" />
+        </div>
+      </div>
+      <div class="rain-mini-leg" id="rainMiniLegend"></div>
+    </div>
     <aside class="side-drawer collapsed" id="intervDrawer">
       <div class="side-hdr">
         <span>Interventions (cliquer = centrer)</span>
@@ -843,9 +881,18 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const markerPools = {};
   let currentOpacity = 0.85;
   let activeRainKey = "none";
+  let rainTarget = "mini";
   let syncLock = false;
 
   const rainSelect = document.getElementById("rainLayerSelect");
+  const rainTargetSelect = document.getElementById("rainTargetSelect");
+  const rainMiniCard = document.getElementById("rainMiniCard");
+  const rainMiniBox = document.getElementById("rainMiniBox");
+  const rainMiniSvg = document.getElementById("rainMiniSvg");
+  const rainMiniImg = document.getElementById("rainMiniImg");
+  const rainMiniTitle = document.getElementById("rainMiniTitle");
+  const rainMiniLegend = document.getElementById("rainMiniLegend");
+
   const RAIN_LABELS = {
     ACC_RUNOFF: "ACC RUNOFF (mm)",
     RUNOFF: "RUNOFF (mm/pas)",
@@ -859,8 +906,35 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   }
   if (!rainKeys.length) {
     rainSelect.disabled = true;
+    rainTargetSelect.disabled = true;
     rainSelect.title = "Variable ACC RUNOFF ou pluie_file non disponible dans ce .res";
   }
+
+  // Size miniature box unstretched and render basin contour SVG matching bounds_wgs84
+  (function initMiniSvg() {
+    const sw = D.bounds_wgs84[0], ne = D.bounds_wgs84[1];
+    const dLon = Math.max(1e-6, ne[1] - sw[1]);
+    const dLat = Math.max(1e-6, ne[0] - sw[0]);
+    const cosMid = Math.max(0.2, Math.cos(((sw[0] + ne[0]) * 0.5) * Math.PI / 180));
+    const aspect = dLat / (dLon * cosMid);
+    const boxW = 170;
+    const boxH = Math.max(105, Math.min(190, Math.round(boxW * aspect)));
+    rainMiniBox.style.width = boxW + "px";
+    rainMiniBox.style.height = boxH + "px";
+
+    let paths = "";
+    for (const ring of (D.valid_zone_rings || [])) {
+      if (!ring.length) continue;
+      let d = "";
+      ring.forEach((pt, idx) => {
+        const x = ((pt[1] - sw[1]) / dLon) * 100.0;
+        const y = ((ne[0] - pt[0]) / dLat) * 100.0;
+        d += (idx === 0 ? "M" : "L") + x.toFixed(2) + " " + y.toFixed(2) + " ";
+      });
+      paths += '<path d="' + d + 'Z" fill="none" stroke="#1e293b" stroke-width="1.4" vector-effect="non-scaling-stroke" />';
+    }
+    rainMiniSvg.innerHTML = paths;
+  })();
 
   const TILE_URLS = {
     ign_ortho_bw: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
@@ -1181,7 +1255,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         act.setUrl(url);
       }
 
-      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
+      const showRainOnK = (
+        activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] &&
+        (rainTarget === "both" || rainTarget === k)
+      );
+      if (showRainOnK) {
         const rUrl = frameUrl(activeRainKey, curFrame, D.rain_layers[activeRainKey].dir);
         const rAct = rainActive[k];
         const rStby = rainStandby[k];
@@ -1196,6 +1274,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         if (rainActive[k]) rainActive[k].setOpacity(0);
         if (rainStandby[k]) rainStandby[k].setOpacity(0);
       }
+    }
+    if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] && rainTarget === "mini") {
+      rainMiniImg.src = frameUrl(activeRainKey, curFrame, D.rain_layers[activeRainKey].dir);
     }
     updateTemporalMarkers(fr.t_sec);
     drawHyeto(curFrame);
@@ -1253,18 +1334,52 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
   };
 
-  rainSelect.onchange = (e) => {
-    activeRainKey = e.target.value;
-    for (const k of tplKeys) {
-      const legEl = document.getElementById("rainLegend_" + k);
-      if (!legEl) continue;
-      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
-        legEl.innerHTML = makeLegendHtml(D.rain_layers[activeRainKey], false);
-        legEl.style.display = "block";
-      } else {
-        legEl.style.display = "none";
+  function refreshRainPlacement() {
+    const hasLayer = (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]);
+    if (!hasLayer) {
+      rainMiniCard.style.display = "none";
+      for (const k of tplKeys) {
+        const legEl = document.getElementById("rainLegend_" + k);
+        if (legEl) legEl.style.display = "none";
+      }
+      return;
+    }
+    const rInfo = D.rain_layers[activeRainKey];
+    if (rainTarget === "mini") {
+      rainMiniTitle.textContent = rInfo.title || activeRainKey;
+      let lh = "";
+      for (const item of (rInfo.legend || [])) {
+        lh += '<div class="leg-row"><span class="leg-swatch" style="background:' + item.color + '"></span><span>' + item.label + '</span></div>';
+      }
+      rainMiniLegend.innerHTML = lh;
+      rainMiniCard.style.display = "flex";
+      for (const k of tplKeys) {
+        const legEl = document.getElementById("rainLegend_" + k);
+        if (legEl) legEl.style.display = "none";
+      }
+    } else {
+      rainMiniCard.style.display = "none";
+      for (const k of tplKeys) {
+        const legEl = document.getElementById("rainLegend_" + k);
+        if (!legEl) continue;
+        if (rainTarget === "both" || rainTarget === k) {
+          legEl.innerHTML = makeLegendHtml(rInfo, false);
+          legEl.style.display = "block";
+        } else {
+          legEl.style.display = "none";
+        }
       }
     }
+  }
+
+  rainSelect.onchange = (e) => {
+    activeRainKey = e.target.value;
+    refreshRainPlacement();
+    setFrame(curFrame);
+  };
+  rainTargetSelect.onchange = (e) => {
+    rainTarget = e.target.value;
+    refreshRainPlacement();
     setFrame(curFrame);
   };
 
