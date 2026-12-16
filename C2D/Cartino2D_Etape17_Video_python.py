@@ -854,8 +854,27 @@ def _lonlat_to_tile_xy(lon, lat, zoom):
     return xt, yt
 
 
+def _decode_image_bytes(data, is_jpeg=False):
+    """Decode PNG or JPEG bytes into float32 (H, W, 3) array in [0, 1]."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            return np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+    except ImportError:
+        fmt = "jpg" if is_jpeg else "png"
+        arr = mpimg.imread(io.BytesIO(data), format=fmt)
+        if arr.dtype == np.uint8:
+            arr = arr.astype(np.float32) / 255.0
+        else:
+            arr = arr.astype(np.float32)
+        if arr.ndim == 2:
+            arr = np.stack([arr] * 3, axis=-1)
+        return arr[..., :3]
+
+
 def _fetch_web_basemap_rgb(bounds, grid_shape, crs_epsg, source_name):
-    """Fetch WMTS/XYZ tiles (IGN Ortho, Plan IGN, or OSM) over bounds as (H, W, 3)."""
+    """Fetch WMTS/XYZ tiles (IGN Ortho 20cm, Ortho, Plan IGN, or OSM) over bounds as (H, W, 3)."""
     xmin, xmax, ymin, ymax = bounds
     corners_x = np.array([xmin, xmax, xmin, xmax], dtype=np.float64)
     corners_y = np.array([ymin, ymax, ymin, ymax], dtype=np.float64)
@@ -864,7 +883,7 @@ def _fetch_web_basemap_rgb(bounds, grid_shape, crs_epsg, source_name):
     lat_min, lat_max = float(lats.min()), float(lats.max())
 
     chosen = None
-    for z in range(16, 10, -1):
+    for z in range(17, 10, -1):
         xt, yt = _lonlat_to_tile_xy(
             np.array([lon_min, lon_max]), np.array([lat_max, lat_min]), z
         )
@@ -877,11 +896,13 @@ def _fetch_web_basemap_rgb(bounds, grid_shape, crs_epsg, source_name):
 
     z, tx0, tx1, ty0, ty1 = chosen
     urls = {
+        "ign_ortho_hr": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
         "ign_ortho": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
         "ign_plan": "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
         "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     }
     tpl = urls[source_name]
+    is_jpeg = "jpeg" in tpl.lower()
 
     nx_tiles = tx1 - tx0 + 1
     ny_tiles = ty1 - ty0 + 1
@@ -893,13 +914,7 @@ def _fetch_web_basemap_rgb(bounds, grid_shape, crs_epsg, source_name):
             req = urllib.request.Request(url, headers={"User-Agent": "Cartino2D-Video/1.0"})
             with urllib.request.urlopen(req, timeout=5.0) as resp:
                 data = resp.read()
-            tile_arr = mpimg.imread(io.BytesIO(data))
-            if tile_arr.dtype == np.uint8:
-                tile_arr = tile_arr.astype(np.float32) / 255.0
-            else:
-                tile_arr = tile_arr.astype(np.float32)
-            if tile_arr.ndim == 2:
-                tile_arr = np.stack([tile_arr] * 3, axis=-1)
+            tile_arr = _decode_image_bytes(data, is_jpeg=is_jpeg)
             r0 = (ty - ty0) * 256
             c0 = (tx - tx0) * 256
             mosaic[r0 : r0 + 256, c0 : c0 + 256, :3] = tile_arr[..., :3]
@@ -1040,8 +1055,13 @@ def build_basemap_rgba(
         except Exception as exc:
             print(f"[Python] Avertissement fond local : {exc}", flush=True)
 
-    if rgb is None and source in ("auto", "ign_ortho", "ign_plan", "osm"):
-        try_order = ["ign_ortho", "ign_plan", "osm"] if source == "auto" else [source]
+    if rgb is None and source in ("auto", "ign_ortho", "ign_ortho_hr", "ign_plan", "osm"):
+        if source == "auto":
+            try_order = ["ign_ortho_hr", "ign_ortho", "ign_plan", "osm"]
+        elif source == "ign_ortho":
+            try_order = ["ign_ortho_hr", "ign_ortho"]
+        else:
+            try_order = [source]
         for web_src in try_order:
             try:
                 rgb = _fetch_web_basemap_rgb(bounds, (h, w), crs_epsg, web_src)
@@ -1060,10 +1080,10 @@ def build_basemap_rgba(
     if rgb is None:
         return None
 
-    # Soften contrast/saturation so flood colors pop cleanly
+    # Convert to lightened grayscale (gris et blanc) then lightly blur
     luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
-    rgb = 0.60 * rgb + 0.40 * luma[..., None]
-    rgb = np.clip(0.82 * rgb + 0.18, 0.0, 1.0)
+    grey = np.clip(0.82 * luma + 0.18, 0.0, 1.0)
+    rgb = np.stack([grey, grey, grey], axis=-1)
     if blur_radius > 0:
         rgb = box_blur_2d(rgb, radius=int(blur_radius), passes=2)
 
@@ -1275,8 +1295,8 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, mf_style)
     return im_in
 
 
-def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
-    """Create middle-right animated hyetograph (raw/net rain + cumulated curves)."""
+def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None, hyeto_t_h=None, hyeto_inst_net=None):
+    """Create inverted-bar hyetograph (cyan raw rain, magenta net rain + cumulated curves)."""
     ax_h = fig.add_axes(pos)
     ax_h.set_facecolor("white")
     ax_c = ax_h.twinx()
@@ -1300,36 +1320,55 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
             ax_h.bar(
                 t_h_w,
                 raw_w,
-                width=dt_h * 0.85,
-                color="#7FBFFF",
-                alpha=0.65,
-                label="Brute (mm/h)",
+                width=dt_h * 0.90,
+                color="#00D8FF",
+                alpha=0.80,
+                label="Pluie brute (mm/h)",
                 zorder=2,
             )
             ax_c.plot(
                 t_h_w,
                 cum_w,
-                color="#222222",
-                linestyle="--",
-                linewidth=1.1,
+                color="#0099CC",
+                linewidth=1.3,
                 label="Cumul brut",
                 zorder=4,
             )
-            max_raw_bar = max(1.0, float(raw_w.max()) * 1.32)
-            max_cum = max(5.0, float(cum_w.max()) * 1.25)
+            max_raw_bar = max(1.0, float(raw_w.max()) * 1.25)
+            max_cum = max(5.0, float(cum_w.max()) * 1.18)
             if not t_end_h:
                 max_t_h = max(1.0, float(t_h_w[-1]))
 
-    (line_net_bar,) = ax_h.plot(
-        [], [], color="#1f77b4", linewidth=1.2, drawstyle="steps-post", label="Nette (mm/h)", zorder=3
-    )
+    net_bars = []
+    if hyeto_t_h is not None and hyeto_inst_net is not None and len(hyeto_t_h) > 0:
+        dt_net = (
+            float(np.median(np.diff(hyeto_t_h)))
+            if len(hyeto_t_h) > 1
+            else (rain_data["dt_rain_sec"] / 3600.0 if rain_data else 0.25)
+        )
+        bars = ax_h.bar(
+            hyeto_t_h,
+            hyeto_inst_net,
+            width=max(dt_net * 0.92, 0.02),
+            color="#A020F0",
+            alpha=0.82,
+            label="Pluie nette (mm/h)",
+            zorder=3,
+        )
+        for b in bars:
+            b.set_visible(False)
+        net_bars = list(bars)
+        max_raw_bar = max(max_raw_bar, float(np.max(hyeto_inst_net)) * 1.25)
+    else:
+        ax_h.plot([], [], color="#A020F0", linewidth=2.5, label="Pluie nette (mm/h)")
+
     (line_cum_net,) = ax_c.plot(
-        [], [], color="#d62728", linewidth=1.3, label="Cumul net", zorder=5
+        [], [], color="#7A1FA2", linewidth=1.4, label="Cumul net", zorder=5
     )
-    cursor = ax_h.axvline(0.0, color="#000000", linewidth=0.9, linestyle=":", zorder=6)
+    cursor = ax_h.axvline(0.0, color="#E31A1C", linewidth=1.2, zorder=6)
 
     ax_h.set_xlim(0.0, max_t_h)
-    ax_h.set_ylim(0.0, max_raw_bar)
+    ax_h.set_ylim(max_raw_bar, 0.0)
     ax_c.set_ylim(0.0, max_cum)
     ax_h.set_xlabel("Temps (h)", fontsize=6, labelpad=1)
     ax_h.set_ylabel("Intensite (mm/h)", fontsize=6, labelpad=1)
@@ -1344,19 +1383,19 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
     ax_h.legend(
         h1 + h2,
         l1 + l2,
-        loc="upper left",
-        fontsize=5.2,
-        ncol=2,
+        loc="lower right",
+        fontsize=5.0,
+        ncol=1,
         frameon=True,
-        framealpha=0.8,
-        borderpad=0.2,
+        framealpha=0.88,
+        borderpad=0.25,
         handlelength=1.2,
     )
 
     return {
         "ax_h": ax_h,
         "ax_c": ax_c,
-        "line_net": line_net_bar,
+        "net_bars": net_bars,
         "line_cum_net": line_cum_net,
         "cursor": cursor,
         "fixed_t_max": t_end_h is not None or rain_data is not None,
@@ -1440,7 +1479,8 @@ def _find_free_pocket(occ, w_norm, h_norm, prefer="top_right"):
 
 def plan_auto_layout(
     in_zone, map_aspect, has_legend, middle_mode, bottom_mode,
-    n_legend_items=10, target_fig_w=None, target_fig_h=None, panel_box=None
+    n_legend_items=10, target_fig_w=None, target_fig_h=None, panel_box=None,
+    allow_legend_in_map=False
 ):
     """Place legend and insets into empty pockets of in_zone or optimal exterior strip."""
     fixed_canvas = (target_fig_w is not None) and (target_fig_h is not None)
@@ -1475,9 +1515,9 @@ def plan_auto_layout(
     elif middle_mode == "rain_inst":
         specs.append(("middle", ins_w_norm, ins_h_norm, "top_right", True))
     if has_legend:
-        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right", False))
+        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right", allow_legend_in_map))
     if bottom_mode in ("acc", "runoff_step"):
-        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right", False))
+        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right", allow_legend_in_map))
 
     inside_map = {}
     leftover = []
@@ -1595,7 +1635,7 @@ def plan_auto_layout(
 def _populate_panel_axes(
     fig, layout_plan, bounds, grid_shape, polygons, style_info, temporal_layers,
     bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None,
-    shadow_rgba=None, basemap_rgba=None
+    shadow_rgba=None, basemap_rgba=None, hyeto_t_h=None, hyeto_inst_net=None
 ):
     """Add map axis and widgets for one panel inside fig according to layout_plan."""
     xmin, xmax, ymin, ymax = bounds
@@ -1749,6 +1789,8 @@ def _populate_panel_axes(
             pos=[mx + 0.025, my + 0.020, max(0.06, mw - 0.052), max(0.07, mh - 0.035)],
             rain_data=rain_data,
             t_end_h=t_end_h,
+            hyeto_t_h=hyeto_t_h,
+            hyeto_inst_net=hyeto_inst_net,
         )
     elif middle_mode == "rain_inst" and inset_shape is not None and "middle" in placements:
         mx, my, mw, mh = placements["middle"]["rect"]
@@ -1772,7 +1814,8 @@ def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
     bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None,
     shadow_rgba=None, basemap_rgba=None, logo_img=None, in_zone=None,
-    target_w_px=None, target_h_px=None
+    target_w_px=None, target_h_px=None, show_header=True,
+    hyeto_t_h=None, hyeto_inst_net=None, allow_legend_in_map=True
 ):
     """Create a persistent single-template matplotlib figure with auto-placed widgets."""
     xmin, xmax, ymin, ymax = bounds
@@ -1783,6 +1826,7 @@ def init_template_canvas(
     has_legend = bool((style_info and style_info["legend_entries"]) or temporal_layers)
     target_fig_w = (float(target_w_px) / float(dpi)) if target_w_px else None
     target_fig_h = (float(target_h_px) / float(dpi)) if target_h_px else None
+    panel_box = None if show_header else (0.015, 0.985, 0.985, 0.015)
     layout_plan = plan_auto_layout(
         in_zone=in_zone,
         map_aspect=dx / dy,
@@ -1792,20 +1836,27 @@ def init_template_canvas(
         n_legend_items=n_leg_items,
         target_fig_w=target_fig_w,
         target_fig_h=target_fig_h,
+        panel_box=panel_box,
+        allow_legend_in_map=allow_legend_in_map,
     )
 
     fig = plt.figure(figsize=(layout_plan["fig_w"], layout_plan["fig_h"]), dpi=int(dpi))
     fig.patch.set_facecolor("white")
 
-    if logo_img is not None:
-        ax_logo = fig.add_axes([0.015, 0.912, 0.25, 0.075])
-        ax_logo.imshow(logo_img)
-        ax_logo.axis("off")
+    time_text = None
+    if show_header:
+        if logo_img is not None:
+            ax_logo = fig.add_axes([0.015, 0.912, 0.25, 0.075])
+            ax_logo.imshow(logo_img)
+            ax_logo.axis("off")
 
-    if titre_evt:
-        title_x = 0.54 if logo_img is not None else 0.50
-        fig.text(title_x, 0.955, titre_evt, fontsize=12.5, fontweight="bold", ha="center", va="center")
-    time_text = fig.text(0.985, 0.955, "", ha="right", va="center", fontsize=11.5, fontweight="bold", color="#222222")
+        if titre_evt:
+            titre_clean = str(titre_evt).replace("\\n", "\n")
+            title_x = 0.54 if logo_img is not None else 0.50
+            n_lines = len(titre_clean.splitlines())
+            fsize = 10.0 if n_lines >= 3 else (11.2 if n_lines == 2 else 12.5)
+            fig.text(title_x, 0.955, titre_clean, fontsize=fsize, fontweight="bold", ha="center", va="center")
+        time_text = fig.text(0.985, 0.955, "", ha="right", va="center", fontsize=11.5, fontweight="bold", color="#222222")
 
     im, scatter_pairs, bottom_im, middle_im, hyeto_obj = _populate_panel_axes(
         fig=fig,
@@ -1822,23 +1873,14 @@ def init_template_canvas(
         t_end_h=t_end_h,
         shadow_rgba=shadow_rgba,
         basemap_rgba=basemap_rgba,
+        hyeto_t_h=hyeto_t_h,
+        hyeto_inst_net=hyeto_inst_net,
     )
     return fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj
 
 
-def init_combined_hstack_canvas(
-    bounds, grid_shape, polygons, panel_configs, temporal_layers, titre_evt, dpi,
-    inset_shape=None, rain_data=None, t_end_h=None,
-    shadow_rgba=None, basemap_rgba=None, logo_img=None, in_zone=None,
-    final_w_px=None, final_h_px=None
-):
-    """Create ONE unified 1920x1080 canvas with 1 logo, 1 centered title, 1 time, and 2 side-by-side panels."""
-    xmin, xmax, ymin, ymax = bounds
-    dx = max(xmax - xmin, 1.0)
-    dy = max(ymax - ymin, 1.0)
-
-    w_px = int(final_w_px) if final_w_px else 1920
-    h_px = int(final_h_px) if final_h_px else 1080
+def init_banner_canvas(w_px, h_px, titre_evt, logo_img, dpi):
+    """Create a standalone top banner figure (logo left, 1-3 line centered title, time right)."""
     fig_w = float(w_px) / float(dpi)
     fig_h = float(h_px) / float(dpi)
 
@@ -1846,55 +1888,38 @@ def init_combined_hstack_canvas(
     fig.patch.set_facecolor("white")
 
     if logo_img is not None:
-        ax_logo = fig.add_axes([0.010, 0.920, 0.145, 0.068])
+        ax_logo = fig.add_axes([0.008, 0.08, 0.15, 0.84])
         ax_logo.imshow(logo_img)
         ax_logo.axis("off")
 
     if titre_evt:
-        fig.text(0.50, 0.956, titre_evt, fontsize=14, fontweight="bold", ha="center", va="center", color="#111111")
-    time_text = fig.text(0.988, 0.956, "", ha="right", va="center", fontsize=12.5, fontweight="bold", color="#222222")
-
-    panel_boxes = [
-        (0.010, 0.494, 0.912, 0.018),
-        (0.506, 0.990, 0.912, 0.018),
-    ]
-    panel_outputs = []
-    panel_layouts = []
-    for p_cfg, p_box in zip(panel_configs, panel_boxes):
-        style_info = p_cfg["style_info"]
-        n_leg = (len(style_info["legend_entries"]) if style_info else 0) + max(1, len(temporal_layers))
-        has_leg = bool((style_info and style_info["legend_entries"]) or temporal_layers)
-        l_plan = plan_auto_layout(
-            in_zone=in_zone,
-            map_aspect=dx / dy,
-            has_legend=has_leg,
-            middle_mode=p_cfg["middle_mode"],
-            bottom_mode=p_cfg["bottom_mode"],
-            n_legend_items=n_leg,
-            target_fig_w=fig_w,
-            target_fig_h=fig_h,
-            panel_box=p_box,
+        titre_clean = str(titre_evt).replace("\\n", "\n")
+        n_lines = len(titre_clean.splitlines())
+        fsize = 10.5 if n_lines >= 3 else (12.0 if n_lines == 2 else 14.0)
+        fig.text(
+            0.50, 0.50, titre_clean,
+            fontsize=fsize, fontweight="bold", ha="center", va="center",
+            color="#111111", linespacing=1.18,
         )
-        panel_layouts.append(l_plan)
-        res_p = _populate_panel_axes(
-            fig=fig,
-            layout_plan=l_plan,
-            bounds=bounds,
-            grid_shape=grid_shape,
-            polygons=polygons,
-            style_info=style_info,
-            temporal_layers=temporal_layers,
-            bottom_mode=p_cfg["bottom_mode"],
-            middle_mode=p_cfg["middle_mode"],
-            inset_shape=inset_shape,
-            rain_data=rain_data,
-            t_end_h=t_end_h,
-            shadow_rgba=shadow_rgba,
-            basemap_rgba=basemap_rgba,
-        )
-        panel_outputs.append(res_p)
+    time_text = fig.text(
+        0.988, 0.50, "", ha="right", va="center", fontsize=12.5, fontweight="bold", color="#222222"
+    )
+    return fig, time_text
 
-    return fig, panel_outputs, time_text, panel_layouts
+
+def fig_to_rgba_uint8(fig):
+    """Render a matplotlib figure on its Agg canvas and return a uint8 (H, W, 4) RGBA copy."""
+    fig.canvas.draw()
+    return np.asarray(fig.canvas.buffer_rgba(), dtype=np.uint8).copy()
+
+
+def _save_rgba_png(rgba, path):
+    """Write a uint8 RGBA image cleanly to PNG."""
+    try:
+        from PIL import Image
+        Image.fromarray(rgba, mode="RGBA").save(path)
+    except Exception:
+        mpimg.imsave(path, rgba)
 
 
 def _render_chunk_worker(worker_args):
@@ -1955,54 +1980,70 @@ def _render_chunk_worker(worker_args):
     inset_shape = tuple(valid_sub.shape)
     bounds = tuple(meta["bounds"])
 
-    combined_hstack = (
+    stitched_hstack = (
         cfg.get("fusion_mode") == "hstack" and len(cfg["templates"]) == 2
     )
     tpl_specs = {}
-    combined_fig = None
-    combined_time_text = None
+    banner_fig = None
+    banner_time_text = None
     combined_frames_dir = None
 
-    if combined_hstack:
-        panel_configs = []
-        tpl_names_ordered = list(cfg["templates"].keys())
-        for tpl_idx, tpl_name in enumerate(tpl_names_ordered):
-            tpl_cfg = cfg["templates"][tpl_name]
-            qml_path = tpl_cfg.get("qml")
-            style_info = parse_qml_colormap(qml_path) if qml_path else None
-            bottom_mode = None
-            middle_mode = None
-            if runoff_idx is not None:
-                if tpl_idx == 0:
-                    bottom_mode = "acc"
-                    middle_mode = "hyeto"
-                elif tpl_idx == 1:
-                    bottom_mode = "runoff_step"
-                    if rain_data is not None:
-                        middle_mode = "rain_inst"
-            elif rain_data is not None:
-                if tpl_idx == 0:
-                    middle_mode = "hyeto"
-                elif tpl_idx == 1:
-                    middle_mode = "rain_inst"
-            panel_configs.append(
-                {
-                    "tpl_name": tpl_name,
-                    "tpl_cfg": tpl_cfg,
-                    "style_info": style_info,
-                    "bottom_mode": bottom_mode,
-                    "middle_mode": middle_mode,
-                }
-            )
+    if stitched_hstack:
+        banner_h_px = 90
+        final_w_px = int(cfg.get("final_w_px") or 1920)
+        final_h_px = int(cfg.get("final_h_px") or 1080)
+        panel_w_px = (final_w_px // 2 // 2) * 2
+        panel_h_px = ((final_h_px - banner_h_px) // 2) * 2
+        banner_fig, banner_time_text = init_banner_canvas(
+            w_px=final_w_px,
+            h_px=banner_h_px,
+            titre_evt=titre_evt,
+            logo_img=logo_img,
+            dpi=dpi,
+        )
+        combined_frames_dir = os.path.join(out_dir, "frames_combined")
+        os.makedirs(combined_frames_dir, exist_ok=True)
+        show_panel_header = False
+        allow_legend_in_map = True
+    else:
+        panel_w_px = cfg.get("target_w_px")
+        panel_h_px = cfg.get("target_h_px")
+        show_panel_header = True
+        allow_legend_in_map = True
 
-        combined_fig, panel_outputs, combined_time_text, _ = init_combined_hstack_canvas(
+    for tpl_idx, (tpl_name, tpl_cfg) in enumerate(cfg["templates"].items()):
+        v_idx = meta["tpl_var_idx"][tpl_name]
+        qml_path = tpl_cfg.get("qml")
+        style_info = parse_qml_colormap(qml_path) if qml_path else None
+        frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
+        os.makedirs(frames_dir, exist_ok=True)
+
+        bottom_mode = None
+        middle_mode = None
+        if runoff_idx is not None:
+            if tpl_idx == 0:
+                bottom_mode = "acc"
+                middle_mode = "hyeto"
+            elif tpl_idx == 1:
+                bottom_mode = "runoff_step"
+                if rain_data is not None:
+                    middle_mode = "rain_inst"
+        elif rain_data is not None:
+            if tpl_idx == 0:
+                middle_mode = "hyeto"
+            elif tpl_idx == 1:
+                middle_mode = "rain_inst"
+
+        fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj = init_template_canvas(
             bounds=bounds,
             grid_shape=grid_shape,
             polygons=polygons,
-            panel_configs=panel_configs,
+            style_info=style_info,
             temporal_layers=temporal_layers,
             titre_evt=titre_evt,
             dpi=dpi,
+            bottom_mode=bottom_mode,
+            middle_mode=middle_mode,
             inset_shape=inset_shape,
             rain_data=rain_data,
             t_end_h=t_end_h,
@@ -2010,111 +2051,37 @@ def _render_chunk_worker(worker_args):
             basemap_rgba=basemap_rgba,
             logo_img=logo_img,
             in_zone=in_zone,
-            final_w_px=cfg.get("final_w_px"),
-            final_h_px=cfg.get("final_h_px"),
+            target_w_px=panel_w_px,
+            target_h_px=panel_h_px,
+            show_header=show_panel_header,
+            hyeto_t_h=hyeto_t_h,
+            hyeto_inst_net=hyeto_inst_net,
+            allow_legend_in_map=allow_legend_in_map,
         )
-        combined_frames_dir = os.path.join(out_dir, "frames_combined")
-        os.makedirs(combined_frames_dir, exist_ok=True)
-
-        for p_cfg, (im, scatter_pairs, bottom_im, middle_im, hyeto_obj) in zip(
-            panel_configs, panel_outputs
-        ):
-            if hyeto_obj is not None and rain_data is None and len(hyeto_inst_net) > 0:
-                hyeto_obj["ax_h"].set_ylim(0.0, max(1.0, float(np.max(hyeto_inst_net)) * 1.25))
-                hyeto_obj["ax_c"].set_ylim(0.0, max(5.0, float(np.max(hyeto_cum_net)) * 1.20))
-            tpl_name = p_cfg["tpl_name"]
-            tpl_cfg = p_cfg["tpl_cfg"]
-            style_info = p_cfg["style_info"]
-            v_idx = meta["tpl_var_idx"][tpl_name]
-            ds_low = (tpl_cfg.get("dataset") or "").lower()
-            is_depth_tpl = (
-                "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
-            )
-            tpl_specs[tpl_name] = {
-                "var_idx": v_idx,
-                "min_visible": style_info["min_visible"] if style_info else -np.inf,
-                "apply_etape8": is_depth_tpl and (z_clean is not None) and (hole_mask is not None),
-                "apply_oh_fallback": is_depth_tpl and (z_clean is None) and (tpl_name in base_oh_map),
-                "base_oh": base_oh_map.get(tpl_name),
-                "frames_dir": combined_frames_dir,
-                "fig": combined_fig,
-                "im": im,
-                "scatter_pairs": scatter_pairs,
-                "time_text": combined_time_text,
-                "bottom_mode": p_cfg["bottom_mode"],
-                "bottom_im": bottom_im,
-                "middle_mode": p_cfg["middle_mode"],
-                "middle_im": middle_im,
-                "hyeto_obj": hyeto_obj,
-            }
-    else:
-        for tpl_idx, (tpl_name, tpl_cfg) in enumerate(cfg["templates"].items()):
-            v_idx = meta["tpl_var_idx"][tpl_name]
-            qml_path = tpl_cfg.get("qml")
-            style_info = parse_qml_colormap(qml_path) if qml_path else None
-            frames_dir = os.path.join(out_dir, f"frames_{tpl_name}")
-            os.makedirs(frames_dir, exist_ok=True)
-
-            bottom_mode = None
-            middle_mode = None
-            if runoff_idx is not None:
-                if tpl_idx == 0:
-                    bottom_mode = "acc"
-                    middle_mode = "hyeto"
-                elif tpl_idx == 1:
-                    bottom_mode = "runoff_step"
-                    if rain_data is not None:
-                        middle_mode = "rain_inst"
-            elif rain_data is not None:
-                if tpl_idx == 0:
-                    middle_mode = "hyeto"
-                elif tpl_idx == 1:
-                    middle_mode = "rain_inst"
-
-            fig, im, scatter_pairs, time_text, bottom_im, middle_im, hyeto_obj = init_template_canvas(
-                bounds=bounds,
-                grid_shape=grid_shape,
-                polygons=polygons,
-                style_info=style_info,
-                temporal_layers=temporal_layers,
-                titre_evt=titre_evt,
-                dpi=dpi,
-                bottom_mode=bottom_mode,
-                middle_mode=middle_mode,
-                inset_shape=inset_shape,
-                rain_data=rain_data,
-                t_end_h=t_end_h,
-                shadow_rgba=shadow_rgba,
-                basemap_rgba=basemap_rgba,
-                logo_img=logo_img,
-                in_zone=in_zone,
-                target_w_px=cfg.get("target_w_px"),
-                target_h_px=cfg.get("target_h_px"),
-            )
-            if hyeto_obj is not None and rain_data is None and len(hyeto_inst_net) > 0:
-                hyeto_obj["ax_h"].set_ylim(0.0, max(1.0, float(np.max(hyeto_inst_net)) * 1.25))
-                hyeto_obj["ax_c"].set_ylim(0.0, max(5.0, float(np.max(hyeto_cum_net)) * 1.20))
-            ds_low = (tpl_cfg.get("dataset") or "").lower()
-            is_depth_tpl = (
-                "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
-            )
-            tpl_specs[tpl_name] = {
-                "var_idx": v_idx,
-                "min_visible": style_info["min_visible"] if style_info else -np.inf,
-                "apply_etape8": is_depth_tpl and (z_clean is not None) and (hole_mask is not None),
-                "apply_oh_fallback": is_depth_tpl and (z_clean is None) and (tpl_name in base_oh_map),
-                "base_oh": base_oh_map.get(tpl_name),
-                "frames_dir": frames_dir,
-                "fig": fig,
-                "im": im,
-                "scatter_pairs": scatter_pairs,
-                "time_text": time_text,
-                "bottom_mode": bottom_mode,
-                "bottom_im": bottom_im,
-                "middle_mode": middle_mode,
-                "middle_im": middle_im,
-                "hyeto_obj": hyeto_obj,
-            }
+        if hyeto_obj is not None and rain_data is None and len(hyeto_inst_net) > 0:
+            hyeto_obj["ax_h"].set_ylim(max(1.0, float(np.max(hyeto_inst_net)) * 1.25), 0.0)
+            hyeto_obj["ax_c"].set_ylim(0.0, max(5.0, float(np.max(hyeto_cum_net)) * 1.20))
+        ds_low = (tpl_cfg.get("dataset") or "").lower()
+        is_depth_tpl = (
+            "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
+        )
+        tpl_specs[tpl_name] = {
+            "var_idx": v_idx,
+            "min_visible": style_info["min_visible"] if style_info else -np.inf,
+            "apply_etape8": is_depth_tpl and (z_clean is not None) and (hole_mask is not None),
+            "apply_oh_fallback": is_depth_tpl and (z_clean is None) and (tpl_name in base_oh_map),
+            "base_oh": base_oh_map.get(tpl_name),
+            "frames_dir": frames_dir,
+            "fig": fig,
+            "im": im,
+            "scatter_pairs": scatter_pairs,
+            "time_text": time_text,
+            "bottom_mode": bottom_mode,
+            "bottom_im": bottom_im,
+            "middle_mode": middle_mode,
+            "middle_im": middle_im,
+            "hyeto_obj": hyeto_obj,
+        }
 
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
@@ -2177,6 +2144,7 @@ def _render_chunk_worker(worker_args):
                 fs_vals = interp_nodal(fs_node, n0, n1, n2, w0, w1, w2) if fs_node is not None else None
                 bot_vals = interp_nodal(bot_node, n0, n1, n2, w0, w1, w2) if bot_node is not None else None
 
+                panel_bufs = []
                 for tpl_name, spec in tpl_specs.items():
                     node_vals = vals_by_var[spec["var_idx"]]
                     if idx == 1:
@@ -2202,7 +2170,8 @@ def _render_chunk_worker(worker_args):
                         sc_prim.set_offsets(pts_dict["primary"])
                         if sc_sec is not None:
                             sc_sec.set_offsets(pts_dict["secondary"])
-                    spec["time_text"].set_text(dt_str)
+                    if spec["time_text"] is not None:
+                        spec["time_text"].set_text(dt_str)
 
                     if spec["bottom_im"] is not None and acc_sub_grid is not None:
                         if spec["bottom_mode"] == "acc":
@@ -2216,26 +2185,42 @@ def _render_chunk_worker(worker_args):
                     if spec["hyeto_obj"] is not None:
                         hy = spec["hyeto_obj"]
                         hy["cursor"].set_xdata([t_hours, t_hours])
+                        for b_idx, bar in enumerate(hy["net_bars"]):
+                            bar.set_visible(b_idx < idx)
                         if len(hyeto_t_h) > 0:
-                            hy["line_net"].set_data(hyeto_t_h[:idx], hyeto_inst_net[:idx])
                             hy["line_cum_net"].set_data(hyeto_t_h[:idx], hyeto_cum_net[:idx])
 
-                    if not combined_hstack:
-                        out_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
-                        spec["fig"].savefig(out_png, dpi=dpi)
+                    out_panel_png = os.path.join(spec["frames_dir"], f"frame_{idx:05d}.png")
+                    if stitched_hstack:
+                        rgba_p = fig_to_rgba_uint8(spec["fig"])
+                        _save_rgba_png(rgba_p, out_panel_png)
+                        panel_bufs.append(rgba_p)
+                    else:
+                        spec["fig"].savefig(out_panel_png, dpi=dpi)
 
-                if combined_hstack:
+                if stitched_hstack:
+                    banner_time_text.set_text(dt_str)
+                    banner_rgba = fig_to_rgba_uint8(banner_fig)
+                    body_rgba = np.hstack(panel_bufs)
+                    bw = banner_rgba.shape[1]
+                    if body_rgba.shape[1] < bw:
+                        pad = np.full(
+                            (body_rgba.shape[0], bw - body_rgba.shape[1], 4), 255, dtype=np.uint8
+                        )
+                        body_rgba = np.hstack([body_rgba, pad])
+                    elif body_rgba.shape[1] > bw:
+                        body_rgba = body_rgba[:, :bw, :]
+                    combined_rgba = np.vstack([banner_rgba, body_rgba])
                     out_png = os.path.join(combined_frames_dir, f"frame_{idx:05d}.png")
-                    combined_fig.savefig(out_png, dpi=dpi)
+                    _save_rgba_png(combined_rgba, out_png)
 
                 if idx % 20 == 0 or idx == end_idx:
                     print(f"[Python] Frame {idx} ({dt_str})", flush=True)
         finally:
-            if combined_fig is not None:
-                plt.close(combined_fig)
-            else:
-                for spec in tpl_specs.values():
-                    plt.close(spec["fig"])
+            if banner_fig is not None:
+                plt.close(banner_fig)
+            for spec in tpl_specs.values():
+                plt.close(spec["fig"])
     return end_idx - start_idx
 
 

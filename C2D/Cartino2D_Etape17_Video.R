@@ -58,8 +58,9 @@ alter_vars <- c("WATER DEPTH", "SCALAR FLOWRATE")
 # sinon chaine "YYYY-MM-DD HH:MM:SS"
 t0_override <- NULL
 
-# Titre injecte dans la video (ou label "titre a modifier" en mode pyqgis)
-titre_evt <- "Intemperies 19-20 Octobre 2026"
+# Titre injecte dans le bandeau haut (jusqu'a 3 lignes separees par \n)
+# Ex: "Evenement: 19-20 Octobre 2026\nCommune: Port-de-Bouc\nSecteur: C0012"
+titre_evt <- "Evenement: 19-20 Octobre 2026\nCommune: Port-de-Bouc\nSecteur: Cartino2D"
 
 # Variables / styles a rendre (ordre conserve pour la fusion)
 # En mode "python" : utilise 'dataset' et 'qml' (styles Etape 8 Cartino2D)
