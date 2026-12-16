@@ -1254,6 +1254,7 @@ def _add_runoff_inset(fig, pos, cax_pos, bounds, grid_shape, polygons, mf_style)
     ax_in.set_xlim(xmin, xmax)
     ax_in.set_ylim(ymin, ymax)
     ax_in.set_aspect("equal", adjustable="box")
+    ax_in.set_anchor("E")
     ax_in.set_xticks([])
     ax_in.set_yticks([])
     ax_in.set_title(mf_style["title"], fontsize=8, fontweight="bold", pad=2)
@@ -1469,27 +1470,24 @@ def plan_auto_layout(
     ins_h_norm = min(0.27, 1.38 / max(map_h_est, 1.0))
 
     specs = []
-    if has_legend:
-        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right"))
     if middle_mode == "hyeto":
-        specs.append(("middle", hy_w_norm, hy_h_norm, "bottom_right"))
+        specs.append(("middle", hy_w_norm, hy_h_norm, "top_right", True))
     elif middle_mode == "rain_inst":
-        specs.append(("middle", ins_w_norm, ins_h_norm, "bottom_right"))
+        specs.append(("middle", ins_w_norm, ins_h_norm, "top_right", True))
+    if has_legend:
+        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right", False))
     if bottom_mode in ("acc", "runoff_step"):
-        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right"))
+        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right", False))
 
     inside_map = {}
     leftover = []
-    if in_zone is not None:
-        occ = _build_occupancy_grid(in_zone, grid_n=100, pad_cells=3)
-        for name, wn, hn, pref in specs:
-            rect = _find_free_pocket(occ, wn, hn, prefer=pref)
-            if rect is not None:
-                inside_map[name] = rect
-            else:
-                leftover.append(name)
-    else:
-        leftover = [s[0] for s in specs]
+    occ = _build_occupancy_grid(in_zone, grid_n=100, pad_cells=3) if in_zone is not None else None
+    for name, wn, hn, pref, allow_in_map in specs:
+        rect = _find_free_pocket(occ, wn, hn, prefer=pref) if (occ is not None and allow_in_map) else None
+        if rect is not None:
+            inside_map[name] = rect
+        else:
+            leftover.append(name)
 
     if not fixed_canvas:
         sidebar_w = 2.6 if leftover else 0.0
