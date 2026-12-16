@@ -850,16 +850,11 @@ Etape2_Fr_CN_SLF=function()
     Res_Pts=do.call(rbind,lapply(1:dim(OuvHydrau)[1],function(x) {cbind(st_coordinates(OuvHydrau[x,])[c(1,dim(st_coordinates(OuvHydrau[x,]))[1]),1:2],x,rbind(1,2))}))
     
     # Recuperation des indices des points entree/sortie du reseau
+    num_grd <- as.numeric(scan(file.path(dsnlayerC,paste0(nom_maillage,"_",nom_MNT,".grd")),skip=1,nlines=1))
+    tabMNT <- data.frame(t(matrix(scan(file.path(dsnlayerC,paste0(nom_maillage,"_",nom_MNT,".grd")),sep=" ",skip=2,nlines=num_grd[2]),4,num_grd[2])))
     
     for (ib in 1 : dim(Res_Pts)[1])
     {
-      # Lecture du fichier si pas ouvert avant
-      # if (file.exists(paste0(dsnlayerC,"/","CN",".csv"))==T & file.exists(paste0(dsnlayerC,"/","Friction",".csv"))==T)
-      # {
-      #Lecture des donnees MNT si CN et Strickler non BDD
-      num=as.numeric(scan(file.path(dsnlayerC,paste0(nom_maillage,"_",nom_MNT,".grd")),skip=1,nlines=1))
-      tabMNT=data.frame(t(matrix(scan(file.path(dsnlayerC,paste0(nom_maillage,"_",nom_MNT,".grd")),sep=" ",skip=2,nlines=num[2]),4,num[2])))
-      # }
       diff=(tabMNT[,2]-Res_Pts[ib,1])^2+(tabMNT[,3]-Res_Pts[ib,2])^2
       
       num=which(diff==min(diff))

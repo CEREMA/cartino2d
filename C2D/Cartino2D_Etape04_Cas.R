@@ -528,9 +528,14 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
       if (lg>n1+3*n2){Il_n_y_a_pas_assez_de_sorties_code=BOOM}
       
       
-      Strickler=ifelse(file.exists(paste0(dsnlayerC,"/","Friction",".csv"))==TRUE,
-                       "13",
-                       contour$Friction)
+      val_fr_num <- suppressWarnings(as.numeric(contour$Friction))
+      Strickler <- ifelse(
+        file.exists(file.path(dsnlayerC, "Friction.csv")) ||
+          file.exists(file.path(dsnlayerC, "Friction.tif")) ||
+          is.na(val_fr_num),
+        "15",
+        as.character(val_fr_num)
+      )
       
       if(Type!="EVTS" & Type!="SHYS")
       {
