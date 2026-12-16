@@ -739,12 +739,44 @@ def build_oh_mask(xx_valid, yy_valid, oh_pts, buf_m):
     return mask
 
 
-def build_grid_lookup(tri, bounds, polygons=None, max_dim=1200):
+def get_raster_resolution_m(raster_path):
+    """Return min(dx, dy) pixel resolution in meters of a GDAL raster, or None on error."""
+    if not raster_path or not os.path.exists(raster_path):
+        return None
+    try:
+        from osgeo import gdal
+        ds = gdal.Open(raster_path)
+        if ds is None:
+            return None
+        gt = ds.GetGeoTransform()
+        rx = abs(float(gt[1]))
+        ry = abs(float(gt[5]))
+        ds = None
+        if rx > 0.0 and ry > 0.0:
+            return min(rx, ry)
+    except Exception:
+        return None
+    return None
+
+
+def build_grid_lookup(tri, bounds, polygons=None, max_dim=1200, res_m=None, max_pixels=36000000):
     """Precompute pixel-to-triangle lookup, valid-zone mask, and pixel coords."""
     xmin, xmax, ymin, ymax = bounds
     dx = max(xmax - xmin, 1.0)
     dy = max(ymax - ymin, 1.0)
-    if dx >= dy:
+    if res_m is not None and float(res_m) > 0.0:
+        eff_res = max(1.0, float(res_m))
+        nx = max(200, int(round(dx / eff_res)))
+        ny = max(200, int(round(dy / eff_res)))
+        if nx * ny > int(max_pixels):
+            scale = math.sqrt(float(max_pixels) / float(nx * ny))
+            nx = max(200, int(round(nx * scale)))
+            ny = max(200, int(round(ny * scale)))
+            print(
+                f"[Python] Avertissement resolution cappee a {nx}x{ny} px ({dx/nx:.2f} m/px)",
+                flush=True,
+            )
+    elif dx >= dy:
         nx = int(max_dim)
         ny = max(200, int(round(max_dim * dy / dx)))
     else:
@@ -795,16 +827,23 @@ def box_blur_2d(arr, radius, passes=3):
 def build_outer_shadow_rgba(in_zone, radius=14, offset_xy=(7, -7), max_alpha=0.40):
     """Build soft drop shadow outside the valid-zone polygon (transparent inside)."""
     h, w = in_zone.shape
+    scale = max(h, w) / 1200.0
+    rad = max(4, int(round(radius * scale)))
     src = in_zone.astype(np.float32)
     shifted = np.zeros((h, w), dtype=np.float32)
-    ox, oy = int(offset_xy[0]), int(offset_xy[1])
+    ox = int(round(offset_xy[0] * scale))
+    oy = int(round(offset_xy[1] * scale))
+    if offset_xy[0] != 0 and ox == 0:
+        ox = 1 if offset_xy[0] > 0 else -1
+    if offset_xy[1] != 0 and oy == 0:
+        oy = 1 if offset_xy[1] > 0 else -1
     x_src = slice(max(0, -ox), min(w, w - ox))
     x_dst = slice(max(0, ox), min(w, w + ox))
     y_src = slice(max(0, -oy), min(h, h - oy))
     y_dst = slice(max(0, oy), min(h, h + oy))
     shifted[y_dst, x_dst] = src[y_src, x_src]
 
-    blurred = box_blur_2d(shifted, radius=radius, passes=3)
+    blurred = box_blur_2d(shifted, radius=rad, passes=3)
     peak = float(blurred.max())
     if peak > 0:
         blurred = blurred / peak
@@ -2346,9 +2385,25 @@ def main():
                 float(header["y"].max()),
             )
 
+        res_source_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+        raw_res_m = get_raster_resolution_m(res_source_path) if res_source_path else None
+        target_res_m = max(1.0, raw_res_m) if raw_res_m is not None else None
         tri_idx, valid_mask, in_zone, xx_valid, yy_valid = build_grid_lookup(
-            tri, bounds, polygons=polygons, max_dim=1200
+            tri, bounds, polygons=polygons, max_dim=1200, res_m=target_res_m
         )
+        grid_ny, grid_nx = valid_mask.shape
+        dx_m = max(bounds[1] - bounds[0], 1.0)
+        if target_res_m is not None:
+            print(
+                f"[Python] Grille interpolation : {grid_nx}x{grid_ny} px "
+                f"(res={dx_m / grid_nx:.2f} m/px, source={os.path.basename(res_source_path)}, MNT={raw_res_m:.2f} m)",
+                flush=True,
+            )
+        else:
+            print(
+                f"[Python] Grille interpolation : {grid_nx}x{grid_ny} px (defaut max_dim=1200, res={dx_m / grid_nx:.2f} m/px)",
+                flush=True,
+            )
         valid_tris = tri_idx[valid_mask]
         n0, n1, n2, w0, w1, w2 = compute_barycentric_weights(
             header["x"], header["y"], ikle, valid_tris, xx_valid, yy_valid

@@ -17,7 +17,7 @@ valid_zone_file <- NULL
 # Ouvrages hydrauliques (anti-trous Etape 8 : max(FREE SURFACE - Bottom_clean, 0))
 # - ouv_hydrau_file   : NULL = recherche auto de OuvHydrau_PtDebFin.shp/.gpkg
 # - bottom_clean_file : NULL = recherche auto de *_Bottom_m.gpkg (rebouche Etape 8)
-# - mnt_nat_file      : NULL = recherche auto de MNT.vrt / *_MNT.vrt (repli)
+# - mnt_nat_file      : NULL = recherche auto de MNTFinal.gpkg (resolution >= 1 m + repli MNT)
 ouv_hydrau_file   <- NULL
 ouv_hydrau_buf_m  <- 15
 bottom_clean_file <- NULL
@@ -420,7 +420,7 @@ detect_nearby_pattern <- function(user_file = NULL, res_path = NULL, patterns = 
     for (pat in patterns) {
       for (d in search_dirs) {
         if (!dir.exists(d)) next
-        hits <- list.files(d, pattern = pat, full.names = TRUE)
+        hits <- list.files(d, pattern = pat, full.names = TRUE, ignore.case = TRUE)
         if (length(hits) > 0L) {
           return(normalizePath(hits[1L], winslash = "/"))
         }
@@ -489,7 +489,7 @@ executer_etape_video <- function() {
   )
   mnt_nat_path <- detect_nearby_pattern(
     mnt_nat_file, res_file,
-    c("^MNT\\.vrt$", "_MNT\\.vrt$"),
+    c("^MNTFinal\\.gpkg$", "^MNTFinal\\.tif$", "^MNT\\.vrt$", "_MNT\\.vrt$"),
     "mnt_nat_file"
   )
   rain_txt_name <- paste0(tools::file_path_sans_ext(basename(res_file)), ".txt")
