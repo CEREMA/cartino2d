@@ -80,6 +80,12 @@ templates <- list(
 # Mode de fusion des videos : "hstack", "vstack", "concat", ou "none"
 fusion_mode <- "hstack"
 
+# Format video cible :
+# - "ppt_16_9" : 1920 x 1080 (diapositive PowerPoint 16:9 standard)
+# - "ppt_4_3"  : 1440 x 1080 (diapositive PowerPoint 4:3)
+# - "auto"     : libre selon l'emprise du bassin
+format_video <- "ppt_16_9"
+
 # Parametres d'export image / video
 fps        <- 5L
 dpi        <- 150L
@@ -409,6 +415,30 @@ detect_nearby_pattern <- function(user_file = NULL, res_path = NULL, patterns = 
   NULL
 }
 
+compute_template_target_px <- function(format_val, fusion_val, n_tpl) {
+  if (is.null(format_val) || identical(format_val, "auto")) {
+    return(list(w = NULL, h = NULL))
+  }
+  if (identical(format_val, "ppt_16_9")) {
+    final_w <- 1920L
+    final_h <- 1080L
+  } else if (identical(format_val, "ppt_4_3")) {
+    final_w <- 1440L
+    final_h <- 1080L
+  } else {
+    stop("format_video inconnu : ", format_val, " (attendu: 'ppt_16_9', 'ppt_4_3', 'auto')")
+  }
+
+  make_even <- function(v) as.integer(floor(v / 2) * 2L)
+  if (n_tpl >= 2L && identical(fusion_val, "hstack")) {
+    return(list(w = make_even(final_w / n_tpl), h = final_h))
+  }
+  if (n_tpl >= 2L && identical(fusion_val, "vstack")) {
+    return(list(w = final_w, h = make_even(final_h / n_tpl)))
+  }
+  list(w = final_w, h = final_h)
+}
+
 executer_etape_video <- function() {
   if (!file.exists(res_file)) {
     stop("Fichier .res introuvable : ", res_file)
@@ -468,6 +498,8 @@ executer_etape_video <- function() {
     )
   }
 
+  target_px <- compute_template_target_px(format_video, fusion_mode, length(templates_resolved))
+
   cfg <- list(
     res_file            = normalizePath(res_to_render, winslash = "/"),
     out_dir             = normalizePath(out_dir, winslash = "/"),
@@ -488,6 +520,8 @@ executer_etape_video <- function() {
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     dpi                 = as.integer(dpi),
+    target_w_px         = target_px$w,
+    target_h_px         = target_px$h,
     max_frames          = if (is.null(max_frames)) NULL else as.integer(max_frames),
     n_workers           = if (is.null(n_workers)) NULL else as.integer(n_workers),
     templates           = templates_resolved,

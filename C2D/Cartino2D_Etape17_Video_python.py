@@ -1437,21 +1437,31 @@ def _find_free_pocket(occ, w_norm, h_norm, prefer="top_right"):
     return best_rect
 
 
-def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, n_legend_items=10):
-    """Place legend and insets into empty pockets of in_zone, falling back to right sidebar."""
-    map_h = 7.6
-    map_w = max(4.8, min(11.4, map_h * map_aspect))
+def plan_auto_layout(
+    in_zone, map_aspect, has_legend, middle_mode, bottom_mode,
+    n_legend_items=10, target_fig_w=None, target_fig_h=None
+):
+    """Place legend and insets into empty pockets of in_zone or optimal exterior strip."""
+    fixed_canvas = (target_fig_w is not None) and (target_fig_h is not None)
+    if fixed_canvas:
+        fig_w = float(target_fig_w)
+        fig_h = float(target_fig_h)
+        map_w_est = 0.94 * fig_w
+        map_h_est = 0.84 * fig_h
+    else:
+        map_h_est = 7.6
+        map_w_est = max(4.8, min(11.4, map_h_est * map_aspect))
 
     # Normalized target sizes inside the map box [0..1, 0..1]
-    leg_h_in = min(3.4, 0.55 + 0.22 * max(1, n_legend_items))
-    leg_w_norm = min(0.30, 2.10 / map_w)
-    leg_h_norm = min(0.45, leg_h_in / map_h)
+    leg_h_in = min(3.2, 0.55 + 0.21 * max(1, n_legend_items))
+    leg_w_norm = min(0.34, 2.05 / max(map_w_est, 1.0))
+    leg_h_norm = min(0.46, leg_h_in / max(map_h_est, 1.0))
 
-    hy_w_norm = min(0.36, 2.65 / map_w)
-    hy_h_norm = min(0.32, 1.85 / map_h)
+    hy_w_norm = min(0.40, 2.55 / max(map_w_est, 1.0))
+    hy_h_norm = min(0.34, 1.80 / max(map_h_est, 1.0))
 
-    ins_w_norm = min(0.28, 1.95 / map_w)
-    ins_h_norm = min(0.34, 1.85 / map_h)
+    ins_w_norm = min(0.32, 1.90 / max(map_w_est, 1.0))
+    ins_h_norm = min(0.35, 1.80 / max(map_h_est, 1.0))
 
     specs = []
     if has_legend:
@@ -1464,7 +1474,7 @@ def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, 
         specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right"))
 
     inside_map = {}
-    sidebar = []
+    leftover = []
     if in_zone is not None:
         occ = _build_occupancy_grid(in_zone, grid_n=100, pad_cells=3)
         for name, wn, hn, pref in specs:
@@ -1472,18 +1482,46 @@ def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, 
             if rect is not None:
                 inside_map[name] = rect
             else:
-                sidebar.append(name)
+                leftover.append(name)
     else:
-        sidebar = [s[0] for s in specs]
-
-    sidebar_w = 2.6 if sidebar else 0.0
-    fig_w = map_w + sidebar_w
-    fig_h = map_h + 0.85
+        leftover = [s[0] for s in specs]
 
     map_left = 0.02
-    map_bot = 0.03
     map_top = 0.895
-    map_right = (map_w / fig_w) if sidebar else 0.98
+
+    if not fixed_canvas:
+        sidebar_w = 2.6 if leftover else 0.0
+        fig_w = map_w_est + sidebar_w
+        fig_h = map_h_est + 0.85
+        map_bot = 0.03
+        map_right = (map_w_est / fig_w) if leftover else 0.98
+        strip_mode = "right" if leftover else "none"
+    else:
+        if not leftover:
+            map_bot = 0.03
+            map_right = 0.98
+            strip_mode = "none"
+        else:
+            # Choose right sidebar vs bottom strip by whichever gives larger basin zoom
+            right_map_right = 0.67
+            right_scale = min(
+                ((right_map_right - map_left) * fig_w) / map_aspect,
+                (map_top - 0.03) * fig_h,
+            )
+            bot_map_bot = 0.27
+            bot_scale = min(
+                ((0.98 - map_left) * fig_w) / map_aspect,
+                (map_top - bot_map_bot) * fig_h,
+            )
+            if bot_scale > right_scale:
+                map_bot = bot_map_bot
+                map_right = 0.98
+                strip_mode = "bottom"
+            else:
+                map_bot = 0.03
+                map_right = right_map_right
+                strip_mode = "right"
+
     map_w_fig = map_right - map_left
     map_h_fig = map_top - map_bot
 
@@ -1499,22 +1537,22 @@ def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, 
             ],
         }
 
-    if sidebar:
+    if strip_mode == "right":
         sb_x = map_right + 0.015
         sb_w = max(0.09, 1.0 - map_right - 0.03)
         y_cursor = 0.89
-        gap = 0.035
+        gap = 0.03
         heights = {}
-        for name in sidebar:
+        for name in leftover:
             if name == "legend":
                 heights[name] = min(0.36, leg_h_in / fig_h)
             elif name == "middle" and middle_mode == "hyeto":
                 heights[name] = 0.22
             else:
                 heights[name] = 0.24
-        total_h = sum(heights.values()) + gap * max(0, len(sidebar) - 1)
+        total_h = sum(heights.values()) + gap * max(0, len(leftover) - 1)
         scale_h = min(1.0, 0.84 / max(total_h, 0.01))
-        for name in sidebar:
+        for name in leftover:
             hh = heights[name] * scale_h
             y0 = max(0.03, y_cursor - hh)
             placements[name] = {
@@ -1522,6 +1560,18 @@ def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, 
                 "rect": [sb_x, y0, sb_w, hh],
             }
             y_cursor = y0 - gap
+    elif strip_mode == "bottom":
+        n_bot = len(leftover)
+        gap_x = 0.02
+        total_w = 0.96 - gap_x * max(0, n_bot - 1)
+        slot_w = total_w / max(1, n_bot)
+        x_cursor = 0.02
+        for name in leftover:
+            placements[name] = {
+                "in_map": False,
+                "rect": [x_cursor, 0.025, slot_w, 0.21],
+            }
+            x_cursor += slot_w + gap_x
 
     return {
         "fig_w": fig_w,
@@ -1534,7 +1584,8 @@ def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, 
 def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
     bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None,
-    shadow_rgba=None, basemap_rgba=None, logo_img=None, in_zone=None
+    shadow_rgba=None, basemap_rgba=None, logo_img=None, in_zone=None,
+    target_w_px=None, target_h_px=None
 ):
     """Create a persistent tight-cropped matplotlib figure with auto-placed widgets."""
     xmin, xmax, ymin, ymax = bounds
@@ -1543,6 +1594,8 @@ def init_template_canvas(
 
     n_leg_items = (len(style_info["legend_entries"]) if style_info else 0) + max(1, len(temporal_layers))
     has_legend = bool((style_info and style_info["legend_entries"]) or temporal_layers)
+    target_fig_w = (float(target_w_px) / float(dpi)) if target_w_px else None
+    target_fig_h = (float(target_h_px) / float(dpi)) if target_h_px else None
     layout_plan = plan_auto_layout(
         in_zone=in_zone,
         map_aspect=dx / dy,
@@ -1550,6 +1603,8 @@ def init_template_canvas(
         middle_mode=middle_mode,
         bottom_mode=bottom_mode,
         n_legend_items=n_leg_items,
+        target_fig_w=target_fig_w,
+        target_fig_h=target_fig_h,
     )
     fig_w = layout_plan["fig_w"]
     fig_h = layout_plan["fig_h"]
@@ -1674,17 +1729,20 @@ def init_template_canvas(
 
     if handles and "legend" in placements:
         lx, ly, lw, lh = placements["legend"]["rect"]
+        leg_ncol = 2 if lh < 0.25 else 1
+        leg_fs = 6.8 if lh < 0.25 else 7.6
         fig.legend(
             handles=handles,
             title=legend_title,
             loc="upper left",
             bbox_to_anchor=(lx, ly + lh),
             bbox_transform=fig.transFigure,
+            ncol=leg_ncol,
             frameon=True,
             facecolor="white",
             framealpha=0.93,
-            fontsize=7.6,
-            title_fontsize=8.5,
+            fontsize=leg_fs,
+            title_fontsize=8.2 if lh < 0.25 else 8.5,
         )
 
     bottom_im = None
@@ -1831,6 +1889,8 @@ def _render_chunk_worker(worker_args):
             basemap_rgba=basemap_rgba,
             logo_img=logo_img,
             in_zone=in_zone,
+            target_w_px=cfg.get("target_w_px"),
+            target_h_px=cfg.get("target_h_px"),
         )
         if hyeto_obj is not None and rain_data is None and len(hyeto_inst_net) > 0:
             hyeto_obj["ax_h"].set_ylim(0.0, max(1.0, float(np.max(hyeto_inst_net)) * 1.25))
