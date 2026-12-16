@@ -603,8 +603,16 @@ def _read_vector_points_and_attrs(path, col_date, col_heure):
     return records
 
 
-def load_temporal_layers(layers_cfg):
-    """Load temporal layers into arrays of (x, y, datetime) records."""
+def filter_points_in_polygons(xs, ys, dts, polygons):
+    """Filter (xs, ys, dts) keeping only points strictly inside polygons."""
+    if not polygons or len(xs) == 0:
+        return xs, ys, dts
+    mask = build_zone_mask(polygons, xs, ys)
+    return xs[mask], ys[mask], [dt for dt, m in zip(dts, mask) if m]
+
+
+def load_temporal_layers(layers_cfg, polygons=None):
+    """Load temporal layers into arrays of (x, y, datetime) records clipped to polygons."""
     loaded = []
     for entry in layers_cfg or []:
         path = entry["path"]
@@ -620,12 +628,16 @@ def load_temporal_layers(layers_cfg):
                 ys.append(y_pt)
                 dts.append(dt)
 
+        xs_arr = np.array(xs, dtype=np.float64)
+        ys_arr = np.array(ys, dtype=np.float64)
+        xs_arr, ys_arr, dts = filter_points_in_polygons(xs_arr, ys_arr, dts, polygons)
+
         fenetre_min = float(entry.get("fenetre_min", 15))
         loaded.append(
             {
                 "nom": entry.get("nom") or os.path.basename(path),
-                "xs": np.array(xs, dtype=np.float64),
-                "ys": np.array(ys, dtype=np.float64),
+                "xs": xs_arr,
+                "ys": ys_arr,
                 "dts": dts,
                 "mode": entry.get("mode", "rouge_puis_vert"),
                 "fenetre_min": fenetre_min,
@@ -1350,20 +1362,199 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None):
     }
 
 
+def _build_occupancy_grid(in_zone, grid_n=100, pad_cells=3):
+    """Downsample in_zone to (grid_n, grid_n), dilate by pad_cells, and reserve scale bar."""
+    h, w = in_zone.shape
+    occ = np.zeros((grid_n, grid_n), dtype=bool)
+    y_edges = np.linspace(0, h, grid_n + 1, dtype=int)
+    x_edges = np.linspace(0, w, grid_n + 1, dtype=int)
+    for gy in range(grid_n):
+        y0, y1 = y_edges[gy], max(y_edges[gy] + 1, y_edges[gy + 1])
+        for gx in range(grid_n):
+            x0, x1 = x_edges[gx], max(x_edges[gx] + 1, x_edges[gx + 1])
+            if np.any(in_zone[y0:y1, x0:x1]):
+                occ[gy, gx] = True
+
+    if pad_cells > 0:
+        dilated = occ.copy()
+        for dy in range(-pad_cells, pad_cells + 1):
+            for dx in range(-pad_cells, pad_cells + 1):
+                if dy * dy + dx * dx > pad_cells * pad_cells:
+                    continue
+                ys_s = slice(max(0, -dy), min(grid_n, grid_n - dy))
+                ys_d = slice(max(0, dy), min(grid_n, grid_n + dy))
+                xs_s = slice(max(0, -dx), min(grid_n, grid_n - dx))
+                xs_d = slice(max(0, dx), min(grid_n, grid_n + dx))
+                dilated[ys_d, xs_d] |= occ[ys_s, xs_s]
+        occ = dilated
+
+    # Reserve bottom-left corner for scale bar
+    occ[: int(round(0.13 * grid_n)), : int(round(0.28 * grid_n))] = True
+    return occ
+
+
+def _find_free_pocket(occ, w_norm, h_norm, prefer="top_right"):
+    """Find best zero-overlap rectangle (x0, y0, w, h) in [0, 1]^2, or None."""
+    g = occ.shape[0]
+    pw = max(2, int(math.ceil(w_norm * g)))
+    ph = max(2, int(math.ceil(h_norm * g)))
+    if pw >= g - 2 or ph >= g - 2:
+        return None
+
+    sat = np.zeros((g + 1, g + 1), dtype=np.int32)
+    sat[1:, 1:] = np.cumsum(np.cumsum(occ.astype(np.int32), axis=0), axis=1)
+
+    best_score = -1e9
+    best_rect = None
+    step = 2
+    for gy0 in range(1, g - ph - 1, step):
+        gy1 = gy0 + ph
+        cy = (gy0 + gy1) / (2.0 * g)
+        for gx0 in range(1, g - pw - 1, step):
+            gx1 = gx0 + pw
+            hits = sat[gy1, gx1] - sat[gy0, gx1] - sat[gy1, gx0] + sat[gy0, gx0]
+            if hits > 0:
+                continue
+            cx = (gx0 + gx1) / (2.0 * g)
+            if prefer == "top_right":
+                score = 2.0 * cx + 2.2 * cy
+            elif prefer == "bottom_right":
+                score = 2.0 * cx + 2.0 * (1.0 - cy)
+            else:
+                score = abs(cx - 0.5) + abs(cy - 0.5) + 0.5 * cx
+            if score > best_score:
+                best_score = score
+                best_rect = (gx0 / g, gy0 / g, pw / g, ph / g)
+
+    if best_rect is not None:
+        x0, y0, rw, rh = best_rect
+        pad = 2
+        ix0 = max(0, int(math.floor(x0 * g)) - pad)
+        iy0 = max(0, int(math.floor(y0 * g)) - pad)
+        ix1 = min(g, int(math.ceil((x0 + rw) * g)) + pad)
+        iy1 = min(g, int(math.ceil((y0 + rh) * g)) + pad)
+        occ[iy0:iy1, ix0:ix1] = True
+    return best_rect
+
+
+def plan_auto_layout(in_zone, map_aspect, has_legend, middle_mode, bottom_mode, n_legend_items=10):
+    """Place legend and insets into empty pockets of in_zone, falling back to right sidebar."""
+    map_h = 7.6
+    map_w = max(4.8, min(11.4, map_h * map_aspect))
+
+    # Normalized target sizes inside the map box [0..1, 0..1]
+    leg_h_in = min(3.4, 0.55 + 0.22 * max(1, n_legend_items))
+    leg_w_norm = min(0.30, 2.10 / map_w)
+    leg_h_norm = min(0.45, leg_h_in / map_h)
+
+    hy_w_norm = min(0.36, 2.65 / map_w)
+    hy_h_norm = min(0.32, 1.85 / map_h)
+
+    ins_w_norm = min(0.28, 1.95 / map_w)
+    ins_h_norm = min(0.34, 1.85 / map_h)
+
+    specs = []
+    if has_legend:
+        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right"))
+    if middle_mode == "hyeto":
+        specs.append(("middle", hy_w_norm, hy_h_norm, "bottom_right"))
+    elif middle_mode == "rain_inst":
+        specs.append(("middle", ins_w_norm, ins_h_norm, "bottom_right"))
+    if bottom_mode in ("acc", "runoff_step"):
+        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right"))
+
+    inside_map = {}
+    sidebar = []
+    if in_zone is not None:
+        occ = _build_occupancy_grid(in_zone, grid_n=100, pad_cells=3)
+        for name, wn, hn, pref in specs:
+            rect = _find_free_pocket(occ, wn, hn, prefer=pref)
+            if rect is not None:
+                inside_map[name] = rect
+            else:
+                sidebar.append(name)
+    else:
+        sidebar = [s[0] for s in specs]
+
+    sidebar_w = 2.6 if sidebar else 0.0
+    fig_w = map_w + sidebar_w
+    fig_h = map_h + 0.85
+
+    map_left = 0.02
+    map_bot = 0.03
+    map_top = 0.895
+    map_right = (map_w / fig_w) if sidebar else 0.98
+    map_w_fig = map_right - map_left
+    map_h_fig = map_top - map_bot
+
+    placements = {}
+    for name, (mx, my, mw, mh) in inside_map.items():
+        placements[name] = {
+            "in_map": True,
+            "rect": [
+                map_left + mx * map_w_fig,
+                map_bot + my * map_h_fig,
+                mw * map_w_fig,
+                mh * map_h_fig,
+            ],
+        }
+
+    if sidebar:
+        sb_x = map_right + 0.015
+        sb_w = max(0.09, 1.0 - map_right - 0.03)
+        y_cursor = 0.89
+        gap = 0.035
+        heights = {}
+        for name in sidebar:
+            if name == "legend":
+                heights[name] = min(0.36, leg_h_in / fig_h)
+            elif name == "middle" and middle_mode == "hyeto":
+                heights[name] = 0.22
+            else:
+                heights[name] = 0.24
+        total_h = sum(heights.values()) + gap * max(0, len(sidebar) - 1)
+        scale_h = min(1.0, 0.84 / max(total_h, 0.01))
+        for name in sidebar:
+            hh = heights[name] * scale_h
+            y0 = max(0.03, y_cursor - hh)
+            placements[name] = {
+                "in_map": False,
+                "rect": [sb_x, y0, sb_w, hh],
+            }
+            y_cursor = y0 - gap
+
+    return {
+        "fig_w": fig_w,
+        "fig_h": fig_h,
+        "map_bounds_fig": [map_left, map_right, map_top, map_bot],
+        "placements": placements,
+    }
+
+
 def init_template_canvas(
     bounds, grid_shape, polygons, style_info, temporal_layers, titre_evt, dpi,
     bottom_mode=None, middle_mode=None, inset_shape=None, rain_data=None, t_end_h=None,
-    shadow_rgba=None, basemap_rgba=None, logo_img=None
+    shadow_rgba=None, basemap_rgba=None, logo_img=None, in_zone=None
 ):
-    """Create a persistent tight-cropped matplotlib figure for fast per-frame updates."""
+    """Create a persistent tight-cropped matplotlib figure with auto-placed widgets."""
     xmin, xmax, ymin, ymax = bounds
     dx = max(xmax - xmin, 1.0)
     dy = max(ymax - ymin, 1.0)
-    map_h = 7.6
-    map_w = max(4.5, min(11.0, map_h * dx / dy))
-    legend_w = 2.6
-    fig_w = map_w + legend_w
-    fig_h = map_h + 0.85
+
+    n_leg_items = (len(style_info["legend_entries"]) if style_info else 0) + max(1, len(temporal_layers))
+    has_legend = bool((style_info and style_info["legend_entries"]) or temporal_layers)
+    layout_plan = plan_auto_layout(
+        in_zone=in_zone,
+        map_aspect=dx / dy,
+        has_legend=has_legend,
+        middle_mode=middle_mode,
+        bottom_mode=bottom_mode,
+        n_legend_items=n_leg_items,
+    )
+    fig_w = layout_plan["fig_w"]
+    fig_h = layout_plan["fig_h"]
+    map_left, map_right, map_top, map_bot = layout_plan["map_bounds_fig"]
+    placements = layout_plan["placements"]
 
     fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=int(dpi))
     fig.patch.set_facecolor("white")
@@ -1466,8 +1657,8 @@ def init_template_canvas(
 
     if titre_evt:
         title_x = 0.30 if logo_img is not None else 0.03
-        fig.suptitle(titre_evt, fontsize=12.5, fontweight="bold", x=title_x, y=0.962, ha="left")
-    time_text = ax.set_title("", loc="right", fontsize=11, fontweight="bold", color="#222222", pad=4)
+        fig.suptitle(titre_evt, fontsize=12.5, fontweight="bold", x=title_x, y=0.955, ha="left")
+    time_text = fig.text(0.985, 0.955, "", ha="right", va="center", fontsize=11.5, fontweight="bold", color="#222222")
 
     draw_scale_bar(ax, xmin, xmax, ymin, ymax)
 
@@ -1479,53 +1670,59 @@ def init_template_canvas(
             handles.append(mpatches.Patch(facecolor=rgba, edgecolor="#555555", label=lbl))
     handles.extend(layer_handles)
 
-    right_margin = map_w / fig_w
-    if handles:
-        ax.legend(
+    fig.subplots_adjust(left=map_left, right=map_right, top=map_top, bottom=map_bot)
+
+    if handles and "legend" in placements:
+        lx, ly, lw, lh = placements["legend"]["rect"]
+        fig.legend(
             handles=handles,
             title=legend_title,
             loc="upper left",
-            bbox_to_anchor=(1.015, 1.0),
+            bbox_to_anchor=(lx, ly + lh),
+            bbox_transform=fig.transFigure,
             frameon=True,
             facecolor="white",
-            framealpha=0.95,
-            fontsize=8,
-            title_fontsize=9,
+            framealpha=0.93,
+            fontsize=7.6,
+            title_fontsize=8.5,
         )
-
-    fig.subplots_adjust(left=0.02, right=right_margin, top=0.88, bottom=0.03)
 
     bottom_im = None
     middle_im = None
     hyeto_obj = None
-    br_x = right_margin + 0.015
-    br_w = max(0.09, 1.0 - right_margin - 0.105)
 
-    if bottom_mode in ("acc", "runoff_step") and inset_shape is not None:
+    if bottom_mode in ("acc", "runoff_step") and inset_shape is not None and "bottom" in placements:
+        bx, by, bw, bh = placements["bottom"]["rect"]
+        cb_w = 0.011
+        map_sub_w = max(0.06, bw - cb_w - 0.045)
         mf_style = build_meteo_france_style(bottom_mode)
         bottom_im = _add_runoff_inset(
             fig,
-            pos=[br_x, 0.04, br_w, 0.25],
-            cax_pos=[br_x + br_w + 0.008, 0.04, 0.012, 0.25],
+            pos=[bx, by, map_sub_w, bh],
+            cax_pos=[bx + map_sub_w + 0.006, by, cb_w, bh],
             bounds=bounds,
             grid_shape=inset_shape,
             polygons=polygons,
             mf_style=mf_style,
         )
 
-    if middle_mode == "hyeto":
+    if middle_mode == "hyeto" and "middle" in placements:
+        mx, my, mw, mh = placements["middle"]["rect"]
         hyeto_obj = _add_hyeto_inset(
             fig,
-            pos=[br_x + 0.025, 0.34, max(0.08, 1.0 - br_x - 0.075), 0.21],
+            pos=[mx + 0.032, my + 0.025, max(0.07, mw - 0.065), max(0.08, mh - 0.04)],
             rain_data=rain_data,
             t_end_h=t_end_h,
         )
-    elif middle_mode == "rain_inst" and inset_shape is not None:
+    elif middle_mode == "rain_inst" and inset_shape is not None and "middle" in placements:
+        mx, my, mw, mh = placements["middle"]["rect"]
+        cb_w = 0.011
+        map_sub_w = max(0.06, mw - cb_w - 0.045)
         mf_rain = build_meteo_france_style("rain_inst")
         middle_im = _add_runoff_inset(
             fig,
-            pos=[br_x, 0.33, br_w, 0.24],
-            cax_pos=[br_x + br_w + 0.008, 0.33, 0.012, 0.24],
+            pos=[mx, my, map_sub_w, mh],
+            cax_pos=[mx + map_sub_w + 0.006, my, cb_w, mh],
             bounds=bounds,
             grid_shape=inset_shape,
             polygons=polygons,
@@ -1549,7 +1746,7 @@ def _render_chunk_worker(worker_args):
     dpi = int(cfg.get("dpi", 150))
 
     polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
-    temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"))
+    temporal_layers = load_temporal_layers(cfg.get("couches_temporelles"), polygons=polygons)
     rain_data = load_spatial_rain_txt(cfg.get("pluie_file"))
     logo_img = (
         mpimg.imread(cfg["logo_file"])
@@ -1559,6 +1756,7 @@ def _render_chunk_worker(worker_args):
 
     with np.load(cache_path) as zf:
         valid_mask = zf["valid_mask"]
+        in_zone = zf["in_zone"] if meta["has_in_zone"] else None
         valid_tris_sub = zf["valid_tris_sub"]
         valid_sub = zf["valid_sub"]
         ikle = zf["ikle"]
@@ -1632,6 +1830,7 @@ def _render_chunk_worker(worker_args):
             shadow_rgba=shadow_rgba,
             basemap_rgba=basemap_rgba,
             logo_img=logo_img,
+            in_zone=in_zone,
         )
         if hyeto_obj is not None and rain_data is None and len(hyeto_inst_net) > 0:
             hyeto_obj["ax_h"].set_ylim(0.0, max(1.0, float(np.max(hyeto_inst_net)) * 1.25))
@@ -1973,6 +2172,7 @@ def main():
     np.savez(
         cache_path,
         valid_mask=valid_mask,
+        in_zone=in_zone if polygons else np.empty(0, dtype=bool),
         valid_tris_sub=valid_tris_sub,
         valid_sub=valid_sub,
         ikle=ikle,
@@ -2012,6 +2212,7 @@ def main():
         "tpl_var_idx": tpl_var_idx,
         "has_z_clean": z_clean is not None,
         "has_hole_mask": hole_mask is not None,
+        "has_in_zone": bool(polygons),
         "has_shadow": shadow_rgba is not None,
         "has_basemap": basemap_rgba is not None,
         "has_rain_cell": rain_cell_idx is not None,
