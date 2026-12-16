@@ -1,0 +1,1346 @@
+"""Step 18: Interactive Leaflet HTML Dashboard & 8-bit indexed PNG overlay exporter."""
+
+import base64
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timedelta
+import html
+import json
+import math
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+import matplotlib.tri as mtri
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from Cartino2D_Etape17_Video_python import (
+    apply_etape8_antihole,
+    build_oh_mask,
+    build_zone_mask,
+    compute_barycentric_weights,
+    compute_zone_bounds,
+    filter_points_in_polygons,
+    get_raster_resolution_m,
+    get_serafin_layout,
+    interp_nodal,
+    load_point_coords,
+    load_spatial_rain_txt,
+    load_valid_zone_polygons,
+    match_variable_index,
+    parse_datetime_value,
+    parse_qml_colormap,
+    read_serafin_frame_at,
+    read_serafin_header,
+    sample_raster_at_points,
+    try_match_variable_index,
+)
+
+
+def transform_xy(xs, ys, src_epsg, dst_epsg):
+    """Transform X/Y coordinate arrays between EPSG codes using pyproj or osgeo.osr."""
+    xs_arr = np.asarray(xs, dtype=np.float64)
+    ys_arr = np.asarray(ys, dtype=np.float64)
+    if int(src_epsg) == int(dst_epsg):
+        return xs_arr.copy(), ys_arr.copy()
+
+    try:
+        from pyproj import Transformer
+
+        tr = Transformer.from_crs(f"EPSG:{int(src_epsg)}", f"EPSG:{int(dst_epsg)}", always_xy=True)
+        out_x, out_y = tr.transform(xs_arr, ys_arr)
+        return np.asarray(out_x, dtype=np.float64), np.asarray(out_y, dtype=np.float64)
+    except ImportError:
+        pass
+
+    from osgeo import osr
+
+    sr_src = osr.SpatialReference()
+    sr_src.ImportFromEPSG(int(src_epsg))
+    sr_src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    sr_dst = osr.SpatialReference()
+    sr_dst.ImportFromEPSG(int(dst_epsg))
+    sr_dst.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    ct = osr.CoordinateTransformation(sr_src, sr_dst)
+
+    flat_x = xs_arr.ravel()
+    flat_y = ys_arr.ravel()
+    pts = ct.TransformPoints(list(zip(flat_x.tolist(), flat_y.tolist())))
+    out_x = np.array([p[0] for p in pts], dtype=np.float64).reshape(xs_arr.shape)
+    out_y = np.array([p[1] for p in pts], dtype=np.float64).reshape(ys_arr.shape)
+    return out_x, out_y
+
+
+def build_mercator_grid_lookup(
+    tri, bounds_src, crs_epsg, polygons=None, res_m=None, max_dim=1600, max_pixels=25000000
+):
+    """Precompute an EPSG:3857-aligned pixel grid with WGS84 Leaflet bounds."""
+    xmin, xmax, ymin, ymax = bounds_src
+    # Sample perimeter in source CRS so tilted rectangles map cleanly inside Web Mercator
+    bx = np.linspace(xmin, xmax, 9)
+    by = np.linspace(ymin, ymax, 9)
+    edge_x = np.concatenate([bx, np.full(9, xmax), bx[::-1], np.full(9, xmin)])
+    edge_y = np.concatenate([np.full(9, ymin), by, np.full(9, ymax), by[::-1]])
+    mx_edge, my_edge = transform_xy(edge_x, edge_y, crs_epsg, 3857)
+    mx_min, mx_max = float(np.min(mx_edge)), float(np.max(mx_edge))
+    my_min, my_max = float(np.min(my_edge)), float(np.max(my_edge))
+
+    lons_c, lats_c = transform_xy([mx_min, mx_max], [my_min, my_max], 3857, 4326)
+    lat_s, lat_n = float(lats_c[0]), float(lats_c[1])
+    lon_w, lon_e = float(lons_c[0]), float(lons_c[1])
+    bounds_wgs84 = [[lat_s, lon_w], [lat_n, lon_e]]
+
+    lat_mid = 0.5 * (lat_s + lat_n)
+    merc_scale = 1.0 / max(math.cos(math.radians(lat_mid)), 0.1)
+    dx_ground = max((mx_max - mx_min) / merc_scale, 1.0)
+    dy_ground = max((my_max - my_min) / merc_scale, 1.0)
+
+    if res_m is not None and float(res_m) > 0.0:
+        eff_res = max(1.0, float(res_m))
+        nx = max(200, int(round(dx_ground / eff_res)))
+        ny = max(200, int(round(dy_ground / eff_res)))
+        if nx * ny > int(max_pixels):
+            sc = math.sqrt(float(max_pixels) / float(nx * ny))
+            nx = max(200, int(round(nx * sc)))
+            ny = max(200, int(round(ny * sc)))
+            print(
+                f"[Python] Avertissement resolution dashboard cappee a {nx}x{ny} px ({dx_ground / nx:.2f} m/px)",
+                flush=True,
+            )
+    elif dx_ground >= dy_ground:
+        nx = int(max_dim)
+        ny = max(200, int(round(max_dim * dy_ground / dx_ground)))
+    else:
+        ny = int(max_dim)
+        nx = max(200, int(round(max_dim * dx_ground / dy_ground)))
+
+    # Coarse 64x64 EPSG:3857 -> src_crs reprojection + fast vectorized bilinear upsample
+    c_n = 64
+    c_mx = np.linspace(mx_min, mx_max, c_n)
+    c_my = np.linspace(my_min, my_max, c_n)
+    cmxx, cmyy = np.meshgrid(c_mx, c_my)
+    cs_x, cs_y = transform_xy(cmxx, cmyy, 3857, crs_epsg)
+
+    fy = np.linspace(0.0, float(c_n - 1), ny)
+    fx = np.linspace(0.0, float(c_n - 1), nx)
+    iy0 = np.clip(np.floor(fy).astype(np.int32), 0, c_n - 2)
+    ix0 = np.clip(np.floor(fx).astype(np.int32), 0, c_n - 2)
+    wy = (fy - iy0)[:, None]
+    wx = (fx - ix0)[None, :]
+
+    x_src = (
+        (1.0 - wy) * (1.0 - wx) * cs_x[np.ix_(iy0, ix0)]
+        + (1.0 - wy) * wx * cs_x[np.ix_(iy0, ix0 + 1)]
+        + wy * (1.0 - wx) * cs_x[np.ix_(iy0 + 1, ix0)]
+        + wy * wx * cs_x[np.ix_(iy0 + 1, ix0 + 1)]
+    )
+    y_src = (
+        (1.0 - wy) * (1.0 - wx) * cs_y[np.ix_(iy0, ix0)]
+        + (1.0 - wy) * wx * cs_y[np.ix_(iy0, ix0 + 1)]
+        + wy * (1.0 - wx) * cs_y[np.ix_(iy0 + 1, ix0)]
+        + wy * wx * cs_y[np.ix_(iy0 + 1, ix0 + 1)]
+    )
+
+    tri_idx = tri.get_trifinder()(x_src, y_src)
+    in_zone = build_zone_mask(polygons, x_src, y_src)
+    valid_mask = (tri_idx >= 0) & in_zone
+    return tri_idx, valid_mask, in_zone, x_src[valid_mask], y_src[valid_mask], bounds_wgs84, dx_ground
+
+
+def build_qml_palette(style_info):
+    """Build 256-entry RGB palette (0 = transparent, 1..K = QML classes) and bin edges."""
+    boundaries = np.asarray(style_info["norm"].boundaries, dtype=np.float64)
+    finite_colors = list(style_info["cmap"].colors)
+    over_color = tuple(style_info["cmap"].get_over())
+
+    palette = [0, 0, 0] * 256
+    for idx, rgba in enumerate(finite_colors, start=1):
+        if idx >= 255:
+            break
+        palette[idx * 3 : idx * 3 + 3] = [
+            int(round(max(0.0, min(1.0, c)) * 255)) for c in rgba[:3]
+        ]
+
+    over_idx = min(255, len(finite_colors) + 1)
+    palette[over_idx * 3 : over_idx * 3 + 3] = [
+        int(round(max(0.0, min(1.0, c)) * 255)) for c in over_color[:3]
+    ]
+
+    legend_items = []
+    for rgba, lbl in style_info["legend_entries"]:
+        r, g, b = [int(round(max(0.0, min(1.0, c)) * 255)) for c in rgba[:3]]
+        legend_items.append({"color": f"#{r:02x}{g:02x}{b:02x}", "label": str(lbl)})
+
+    return {
+        "boundaries": boundaries,
+        "min_visible": float(style_info["min_visible"]),
+        "palette_768": palette,
+        "legend_title": style_info["legend_title"],
+        "legend": legend_items,
+    }
+
+
+def classify_to_uint8(sampled_1d, valid_mask, grid_shape, boundaries, min_visible):
+    """Map interpolated physical values to uint8 class indices (0 = transparent)."""
+    cls_valid = np.zeros(sampled_1d.shape[0], dtype=np.uint8)
+    vis = np.isfinite(sampled_1d) & (sampled_1d > float(min_visible))
+    if np.any(vis):
+        edges = boundaries[1:]
+        cls_vals = np.digitize(sampled_1d[vis], edges, right=False) + 1
+        cls_valid[vis] = np.clip(cls_vals, 1, 255).astype(np.uint8)
+
+    grid = np.zeros(grid_shape, dtype=np.uint8)
+    grid[valid_mask] = cls_valid
+    return grid
+
+
+def save_indexed_png(cls_grid_u8, palette_768, path):
+    """Save a north-up 8-bit paletted PNG with palette index 0 transparent."""
+    img = Image.fromarray(np.flipud(cls_grid_u8), mode="P")
+    img.putpalette(palette_768)
+    img.save(path, format="PNG", transparency=0, optimize=True)
+
+
+def _clean_attr_value(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s or s.upper() in ("NULL", "NONE", "NAN", "NAT"):
+        return None
+    return s
+
+
+def _read_vector_points_rich(path, col_date, col_heure):
+    """Read point coords, date/time strings, and up to 12 attribute pairs per feature."""
+    try:
+        import geopandas as gpd
+
+        gdf = gpd.read_file(path)
+        attr_cols = [c for c in gdf.columns if c != gdf.geometry.name][:12]
+        records = []
+        for _, row in gdf.iterrows():
+            geom = row.geometry
+            if geom is None or geom.is_empty:
+                continue
+            pt = geom if geom.geom_type == "Point" else geom.representative_point()
+            attrs = {}
+            for col in attr_cols:
+                cv = _clean_attr_value(row[col])
+                if cv is not None:
+                    attrs[str(col)] = cv
+            records.append(
+                (float(pt.x), float(pt.y), row[col_date], row[col_heure] if col_heure else None, attrs)
+            )
+        return records
+    except ImportError:
+        pass
+
+    try:
+        import shapefile
+
+        sf = shapefile.Reader(path)
+        fields = [f[0] for f in sf.fields[1:]]
+        idx_d = fields.index(col_date)
+        idx_h = fields.index(col_heure) if col_heure else None
+        keep_cols = fields[:12]
+        records = []
+        for sr in sf.iterShapeRecords():
+            pts = sr.shape.points
+            if not pts:
+                continue
+            attrs = {}
+            for f_idx, col in enumerate(keep_cols):
+                cv = _clean_attr_value(sr.record[f_idx])
+                if cv is not None:
+                    attrs[str(col)] = cv
+            records.append(
+                (
+                    float(pts[0][0]),
+                    float(pts[0][1]),
+                    sr.record[idx_d],
+                    sr.record[idx_h] if idx_h is not None else None,
+                    attrs,
+                )
+            )
+        return records
+    except ImportError:
+        pass
+
+    from osgeo import ogr
+
+    ds = ogr.Open(path)
+    if ds is None:
+        raise RuntimeError(f"Impossible d'ouvrir la couche : {path}")
+    lyr = ds.GetLayer(0)
+    defn = lyr.GetLayerDefn()
+    field_names = [defn.GetFieldDefn(i).GetName() for i in range(defn.GetFieldCount())][:12]
+    records = []
+    for feat in lyr:
+        geom = feat.GetGeometryRef()
+        if geom is None:
+            continue
+        pt = geom.Centroid()
+        attrs = {}
+        for col in field_names:
+            cv = _clean_attr_value(feat.GetField(col))
+            if cv is not None:
+                attrs[str(col)] = cv
+        records.append(
+            (
+                float(pt.GetX()),
+                float(pt.GetY()),
+                feat.GetField(col_date),
+                feat.GetField(col_heure) if col_heure else None,
+                attrs,
+            )
+        )
+    return records
+
+
+def load_temporal_layers_rich(layers_cfg, polygons, crs_epsg, t0_dt):
+    """Load temporal vector points clipped to polygons and converted to WGS84 for Leaflet."""
+    out_layers = []
+    for entry in layers_cfg or []:
+        path = entry["path"]
+        raw_records = _read_vector_points_rich(path, entry["col_date"], entry.get("col_heure"))
+        fmt = entry.get("format_dt")
+        xs, ys, dts, attrs_list = [], [], [], []
+        for x_pt, y_pt, d_val, h_val, attrs in raw_records:
+            dt = parse_datetime_value(d_val, h_val, fmt)
+            if dt is not None:
+                xs.append(x_pt)
+                ys.append(y_pt)
+                dts.append(dt)
+                attrs_list.append(attrs)
+
+        xs_arr = np.array(xs, dtype=np.float64)
+        ys_arr = np.array(ys, dtype=np.float64)
+        if polygons and len(xs_arr) > 0:
+            mask = build_zone_mask(polygons, xs_arr, ys_arr)
+            xs_arr = xs_arr[mask]
+            ys_arr = ys_arr[mask]
+            dts = [dt for dt, m in zip(dts, mask) if m]
+            attrs_list = [a for a, m in zip(attrs_list, mask) if m]
+
+        if len(xs_arr) > 0:
+            lons, lats = transform_xy(xs_arr, ys_arr, crs_epsg, 4326)
+        else:
+            lons, lats = np.empty(0), np.empty(0)
+
+        fenetre_min = float(entry.get("fenetre_min", 30))
+        pts_json = []
+        for idx_p in range(len(dts)):
+            dt = dts[idx_p]
+            t_sec_rel = (dt - t0_dt).total_seconds()
+            pts_json.append(
+                {
+                    "lat": round(float(lats[idx_p]), 6),
+                    "lon": round(float(lons[idx_p]), 6),
+                    "t_sec": round(float(t_sec_rel), 1),
+                    "dt_str": dt.strftime("%d/%m/%Y %H:%M"),
+                    "attrs": attrs_list[idx_p],
+                }
+            )
+        pts_json.sort(key=lambda item: item["t_sec"])
+
+        raw_nom = entry.get("nom") or os.path.basename(path)
+        lbl_nom = (
+            "Interventions (pompiers)"
+            if str(raw_nom).lower() == "interventions_pompiers"
+            else str(raw_nom)
+        )
+        out_layers.append(
+            {
+                "nom": lbl_nom,
+                "mode": entry.get("mode", "rouge_puis_vert"),
+                "fenetre_min": fenetre_min,
+                "fenetre_sec": fenetre_min * 60.0,
+                "points": pts_json,
+            }
+        )
+    return out_layers
+
+
+def _polygons_to_wgs84_coords(polygons, crs_epsg):
+    """Convert exterior boundary rings to nested [lat, lon] lists for Leaflet L.polyline."""
+    rings = []
+    for ext, _ in polygons or []:
+        if len(ext) < 3:
+            continue
+        lons, lats = transform_xy(ext[:, 0], ext[:, 1], crs_epsg, 4326)
+        rings.append([[round(float(la), 6), round(float(lo), 6)] for la, lo in zip(lats, lons)])
+    return rings
+
+
+def _export_chunk_worker(worker_args):
+    """Export indexed 8-bit PNG overlays for a contiguous range [start_idx, end_idx)."""
+    cfg = worker_args["cfg"]
+    cache_path = worker_args["cache_path"]
+    start_idx = int(worker_args["start_idx"])
+    end_idx = int(worker_args["end_idx"])
+    meta = worker_args["meta"]
+
+    res_file = cfg["res_file"]
+    out_dir = cfg["out_dir"]
+    with np.load(cache_path) as zf:
+        valid_mask = zf["valid_mask"]
+        n0 = zf["n0"]
+        n1 = zf["n1"]
+        n2 = zf["n2"]
+        w0 = zf["w0"]
+        w1 = zf["w1"]
+        w2 = zf["w2"]
+        z_clean = zf["z_clean"] if meta["has_z_clean"] else None
+        hole_mask = zf["hole_mask"] if meta["has_hole_mask"] else None
+        oh_mask = zf["oh_mask"]
+        base_oh_map = {k: zf[f"base_oh_{k}"] for k in meta["base_oh_keys"]}
+
+    grid_shape = tuple(valid_mask.shape)
+    free_surf_idx = meta["free_surf_idx"]
+    bottom_idx = meta["bottom_idx"]
+    needed_vars = meta["needed_vars"]
+
+    tpl_specs = {}
+    for tpl_name, tpl_cfg in cfg["templates"].items():
+        qml_path = tpl_cfg.get("qml")
+        style_info = parse_qml_colormap(qml_path) if qml_path else None
+        pal_info = build_qml_palette(style_info)
+        ov_dir = os.path.join(out_dir, "overlays", tpl_name)
+        os.makedirs(ov_dir, exist_ok=True)
+        ds_low = (tpl_cfg.get("dataset") or "").lower()
+        is_depth_tpl = "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
+        tpl_specs[tpl_name] = {
+            "var_idx": meta["tpl_var_idx"][tpl_name],
+            "boundaries": pal_info["boundaries"],
+            "min_visible": pal_info["min_visible"],
+            "palette_768": pal_info["palette_768"],
+            "apply_etape8": is_depth_tpl and (z_clean is not None) and (hole_mask is not None),
+            "apply_oh_fallback": is_depth_tpl and (z_clean is None) and (tpl_name in base_oh_map),
+            "base_oh": base_oh_map.get(tpl_name),
+            "ov_dir": ov_dir,
+        }
+
+    t0_dt = datetime.fromisoformat(meta["t0_iso"])
+    frames_meta = []
+    with open(res_file, "rb") as fh:
+        header = read_serafin_header(fh)
+        data_start, frame_bytes, _ = get_serafin_layout(fh, header)
+        for frame_idx in range(start_idx, end_idx):
+            idx = frame_idx + 1
+            t_sec, vals_by_var = read_serafin_frame_at(
+                fh, data_start, frame_bytes, header, frame_idx, needed_vars
+            )
+            if t_sec is None:
+                break
+
+            dt_cur = t0_dt + timedelta(seconds=float(t_sec))
+            dt_str = dt_cur.strftime("%d/%m/%Y %H:%M")
+            frames_meta.append(
+                {
+                    "idx": idx,
+                    "t_sec": round(float(t_sec), 1),
+                    "t_h": round(float(t_sec) / 3600.0, 4),
+                    "dt_str": dt_str,
+                }
+            )
+
+            fs_node = vals_by_var.get(free_surf_idx) if free_surf_idx is not None else None
+            bot_node = vals_by_var.get(bottom_idx) if bottom_idx is not None else None
+            fs_vals = interp_nodal(fs_node, n0, n1, n2, w0, w1, w2) if fs_node is not None else None
+            bot_vals = interp_nodal(bot_node, n0, n1, n2, w0, w1, w2) if bot_node is not None else None
+
+            for tpl_name, spec in tpl_specs.items():
+                sampled = interp_nodal(vals_by_var[spec["var_idx"]], n0, n1, n2, w0, w1, w2)
+                if spec["apply_etape8"]:
+                    sampled = apply_etape8_antihole(
+                        sampled, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
+                    )
+                elif spec["apply_oh_fallback"]:
+                    sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])
+
+                cls_u8 = classify_to_uint8(
+                    sampled, valid_mask, grid_shape, spec["boundaries"], spec["min_visible"]
+                )
+                out_png = os.path.join(spec["ov_dir"], f"frame_{idx:05d}.png")
+                save_indexed_png(cls_u8, spec["palette_768"], out_png)
+
+            if idx % 20 == 0 or idx == end_idx:
+                print(f"[Python] Overlay {idx} ({dt_str})", flush=True)
+
+    return frames_meta
+
+
+DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>__PAGE_TITLE__</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="dashboard_data.js"></script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --danger: #e31a1c;
+    --ok: #33a02c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); overflow: hidden; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 14px; background: #ffffff; color: #0f172a;
+    border-bottom: 2px solid #cbd5e1; min-height: 58px; gap: 12px; z-index: 1000;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 140px; }
+  .topbar-logo { max-height: 44px; width: auto; object-fit: contain; }
+  .topbar-title { text-align: center; font-weight: 700; font-size: 13px; line-height: 1.25; white-space: pre-line; flex: 1; }
+  .topbar-right { display: flex; align-items: center; gap: 10px; }
+  .time-badge {
+    font-family: "Consolas", monospace; font-size: 15px; font-weight: 700;
+    background: #0f172a; color: #f8fafc; padding: 5px 10px; border-radius: 6px;
+  }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+    padding: 6px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .tb-group { display: flex; align-items: center; gap: 6px; }
+  .tb-label { color: var(--muted); font-weight: 600; }
+  select, button.tb-btn {
+    background: #0f172a; color: var(--text); border: 1px solid var(--border);
+    border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+  }
+  button.tb-btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.tb-btn:hover { border-color: var(--accent); }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+
+  .workspace { display: flex; flex: 1; min-height: 0; position: relative; }
+  .maps-wrap { display: flex; flex: 1; min-width: 0; height: 100%; gap: 2px; background: var(--border); }
+  .map-pane { position: relative; flex: 1; min-width: 0; height: 100%; background: #ffffff; }
+  .map-pane.hidden { display: none; }
+  .leaflet-container { width: 100%; height: 100%; background: #f8fafc; }
+  .leaflet-image-layer.crisp-overlay { image-rendering: pixelated; image-rendering: crisp-edges; }
+  .basemap-bw .leaflet-tile-pane { filter: grayscale(100%) brightness(1.08) contrast(0.92); }
+
+  .map-badge {
+    position: absolute; top: 10px; left: 52px; z-index: 700;
+    background: rgba(15, 23, 42, 0.85); color: #fff; font-weight: 700; font-size: 12px;
+    padding: 4px 10px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.2); pointer-events: none;
+  }
+  .map-legend {
+    position: absolute; bottom: 16px; right: 10px; z-index: 700;
+    background: rgba(255, 255, 255, 0.94); color: #0f172a;
+    border-radius: 6px; padding: 7px 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+    font-size: 11px; max-height: 55%; overflow-y: auto; border: 1px solid #cbd5e1;
+  }
+  .leg-title { font-weight: 700; margin-bottom: 4px; font-size: 11.5px; }
+  .leg-row { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; white-space: nowrap; }
+  .leg-swatch { width: 13px; height: 9px; border: 1px solid #555; flex-shrink: 0; }
+  .leg-dots { display: inline-flex; align-items: center; gap: 3px; width: 20px; justify-content: center; }
+  .dot-r { width: 9px; height: 9px; border-radius: 50%; background: #e31a1c; border: 1px solid #fff; box-shadow: 0 0 1px #000; }
+  .dot-g { width: 6px; height: 6px; border-radius: 50%; background: #33a02c; border: 1px solid #fff; box-shadow: 0 0 1px #000; }
+
+  .side-drawer {
+    width: 280px; background: var(--panel); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .side-drawer.collapsed { display: none; }
+  .side-hdr { padding: 8px 10px; font-weight: 700; font-size: 12px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .interv-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .interv-item {
+    background: #0f172a; border: 1px solid var(--border); border-radius: 5px;
+    padding: 6px 8px; font-size: 11px; cursor: pointer; transition: border-color .15s;
+  }
+  .interv-item:hover { border-color: var(--accent); }
+  .interv-dt { font-weight: 700; color: var(--accent); }
+  .interv-sub { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .dock {
+    background: var(--panel); border-top: 1px solid var(--border);
+    padding: 8px 14px; display: flex; align-items: center; gap: 14px; z-index: 900;
+  }
+  .play-controls { display: flex; align-items: center; gap: 6px; }
+  .ctrl-btn {
+    background: #0f172a; color: #fff; border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+  }
+  .ctrl-btn.primary { background: #0284c7; border-color: #38bdf8; font-weight: 700; min-width: 44px; }
+  .ctrl-btn:hover { border-color: var(--accent); }
+  .timeline-box { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 200px; }
+  .timeline-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .hyeto-box {
+    width: 340px; height: 92px; background: #fff; border-radius: 6px;
+    border: 1px solid var(--border); position: relative; flex-shrink: 0; overflow: hidden;
+  }
+  #hyetoCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="topbar-left" id="logoWrap"></div>
+    <div class="topbar-title" id="evtTitle"></div>
+    <div class="topbar-right">
+      <div class="time-badge" id="timeDisplay">--/--/---- --:--</div>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="tb-group">
+      <span class="tb-label">Vue :</span>
+      <button class="tb-btn active" data-view="both">Cote a cote</button>
+      <button class="tb-btn" data-view="HWH">HWH seul</button>
+      <button class="tb-btn" data-view="HSF">HSF seul</button>
+    </div>
+    <div class="tb-group">
+      <span class="tb-label">Fond :</span>
+      <select id="basemapSelect">
+        <option value="ign_ortho_bw" selected>IGN Ortho 20 cm (N&amp;B)</option>
+        <option value="ign_ortho">IGN Ortho (Couleur)</option>
+        <option value="ign_plan">Plan IGN v2</option>
+        <option value="osm">OpenStreetMap</option>
+        <option value="none">Fond blanc (hors-ligne)</option>
+      </select>
+    </div>
+    <div class="tb-group">
+      <span class="tb-label">Opacite :</span>
+      <input type="range" id="opacitySlider" min="0" max="100" value="85" style="width:90px;" />
+      <span id="opacityVal">85%</span>
+    </div>
+    <div class="tb-group">
+      <span class="tb-label">Vitesse :</span>
+      <select id="speedSelect">
+        <option value="0.25">0.25x</option>
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
+        <option value="2">2x</option>
+        <option value="4">4x</option>
+        <option value="8">8x</option>
+      </select>
+    </div>
+    <div class="tb-group">
+      <button class="tb-btn" id="btnFitZoom">Recadrer BV</button>
+      <button class="tb-btn" id="btnToggleInterv">Interventions (<span id="intervCount">0</span>)</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div class="maps-wrap" id="mapsWrap"></div>
+    <aside class="side-drawer collapsed" id="intervDrawer">
+      <div class="side-hdr">
+        <span>Interventions (cliquer = centrer)</span>
+        <button class="tb-btn" id="btnCloseInterv">x</button>
+      </div>
+      <div class="interv-list" id="intervList"></div>
+    </aside>
+  </div>
+
+  <footer class="dock">
+    <div class="play-controls">
+      <button class="ctrl-btn" id="btnFirst" title="Debut">|&lt;</button>
+      <button class="ctrl-btn" id="btnPrev" title="Pas precedent (Fleche gauche)">&lt;</button>
+      <button class="ctrl-btn primary" id="btnPlay" title="Lecture / Pause (Espace)">&#9654;</button>
+      <button class="ctrl-btn" id="btnNext" title="Pas suivant (Fleche droite)">&gt;</button>
+      <button class="ctrl-btn" id="btnLast" title="Fin">&gt;|</button>
+    </div>
+    <div class="timeline-box">
+      <div class="timeline-meta">
+        <span id="frameCounter">Pas 1 / 1</span>
+        <span id="hourCounter">t = 0.00 h</span>
+      </div>
+      <input type="range" id="timeSlider" min="0" max="0" value="0" />
+    </div>
+    <div class="hyeto-box" id="hyetoBox" title="Cliquer pour sauter a un instant">
+      <canvas id="hyetoCanvas"></canvas>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function() {
+  const D = window.DASHBOARD_DATA;
+  if (!D) { alert("dashboard_data.js introuvable"); return; }
+
+  document.getElementById("evtTitle").textContent = D.titre_evt || "Cartino2D Dashboard";
+  if (D.logo_data_uri) {
+    const img = document.createElement("img");
+    img.className = "topbar-logo";
+    img.src = D.logo_data_uri;
+    document.getElementById("logoWrap").appendChild(img);
+  }
+
+  const tplKeys = Object.keys(D.templates);
+  const mapsWrap = document.getElementById("mapsWrap");
+  const maps = {};
+  const baseLayers = {};
+  const ovActive = {};
+  const ovStandby = {};
+  const markerPools = {};
+  let currentOpacity = 0.85;
+  let syncingView = false;
+
+  const TILE_URLS = {
+    ign_ortho_bw: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+    ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+    ign_plan: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
+    osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+  };
+
+  const mapBounds = L.latLngBounds(D.bounds_wgs84[0], D.bounds_wgs84[1]);
+
+  function makeLegendHtml(tplInfo) {
+    let h = '<div class="leg-title">' + (tplInfo.title || "") + '</div>';
+    for (const item of tplInfo.legend) {
+      h += '<div class="leg-row"><span class="leg-swatch" style="background:' + item.color + '"></span><span>' + item.label + '</span></div>';
+    }
+    for (const tl of (D.temporal_layers || [])) {
+      if (tl.mode === "rouge_puis_vert") {
+        h += '<div class="leg-row"><span class="leg-dots"><span class="dot-r"></span><span class="dot-g"></span></span><span>' + tl.nom + '</span></div>';
+      } else {
+        h += '<div class="leg-row"><span class="leg-dots"><span class="dot-r"></span></span><span>' + tl.nom + '</span></div>';
+      }
+    }
+    return h;
+  }
+
+  function makeTileLayer(key) {
+    if (key === "none") return null;
+    const url = TILE_URLS[key] || TILE_URLS.ign_ortho_bw;
+    return L.tileLayer(url, { maxZoom: 20, attribution: key.startsWith("ign") ? "IGN" : "OSM" });
+  }
+
+  tplKeys.forEach((k) => {
+    const pane = document.createElement("div");
+    pane.className = "map-pane basemap-bw";
+    pane.id = "pane_" + k;
+    pane.innerHTML = '<div id="map_' + k + '" style="width:100%;height:100%;"></div>' +
+      '<div class="map-badge">' + k + '</div>' +
+      '<div class="map-legend">' + makeLegendHtml(D.templates[k]) + '</div>';
+    mapsWrap.appendChild(pane);
+
+    const m = L.map("map_" + k, { zoomControl: true, preferCanvas: true });
+    m.fitBounds(mapBounds);
+    const bl = makeTileLayer("ign_ortho_bw");
+    if (bl) bl.addTo(m);
+    baseLayers[k] = bl;
+
+    for (const ring of (D.valid_zone_rings || [])) {
+      L.polyline(ring, { color: "#111827", weight: 2.0, opacity: 0.9 }).addTo(m);
+    }
+    L.control.scale({ imperial: false, metric: true }).addTo(m);
+
+    const f0 = D.frames[0];
+    const url0 = D.templates[k].dir + "/frame_" + String(f0.idx).padStart(5, "0") + ".png";
+    const ov1 = L.imageOverlay(url0, mapBounds, { opacity: currentOpacity, className: "crisp-overlay" }).addTo(m);
+    const ov2 = L.imageOverlay(url0, mapBounds, { opacity: 0, className: "crisp-overlay" }).addTo(m);
+    ovActive[k] = ov1;
+    ovStandby[k] = ov2;
+
+    // Pre-create markers once for smooth timeline scrubbing
+    const mPool = [];
+    for (const tl of (D.temporal_layers || [])) {
+      for (const pt of tl.points) {
+        const cm = L.circleMarker([pt.lat, pt.lon], {
+          radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#e31a1c", fillOpacity: 0.95
+        });
+        let pop = '<b>' + tl.nom + '</b><br/><b>Date :</b> ' + pt.dt_str;
+        if (pt.attrs) {
+          for (const [ak, av] of Object.entries(pt.attrs)) {
+            pop += '<br/><b>' + ak + ' :</b> ' + av;
+          }
+        }
+        cm.bindPopup(pop);
+        mPool.push({ marker: cm, pt: pt, tl: tl, visible: false, state: "" });
+      }
+    }
+    markerPools[k] = mPool;
+
+    m.on("move zoom", () => {
+      if (syncingView) return;
+      syncingView = true;
+      const c = m.getCenter();
+      const z = m.getZoom();
+      for (const other of tplKeys) {
+        if (other !== k && maps[other]) {
+          maps[other].setView(c, z, { animate: false });
+        }
+      }
+      syncingView = false;
+    });
+    maps[k] = m;
+  });
+
+  // Populate side interventions list
+  const intervListEl = document.getElementById("intervList");
+  let totalInterv = 0;
+  for (const tl of (D.temporal_layers || [])) {
+    totalInterv += tl.points.length;
+    tl.points.forEach((pt) => {
+      const div = document.createElement("div");
+      div.className = "interv-item";
+      const summary = pt.attrs ? Object.values(pt.attrs).slice(0, 3).join(" | ") : "";
+      div.innerHTML = '<div class="interv-dt">' + pt.dt_str + '</div><div class="interv-sub">' + summary + '</div>';
+      div.onclick = () => {
+        let bestIdx = 0, bestDiff = Infinity;
+        D.frames.forEach((fr, fi) => {
+          const df = Math.abs(fr.t_sec - pt.t_sec);
+          if (df < bestDiff) { bestDiff = df; bestIdx = fi; }
+        });
+        setFrame(bestIdx);
+        for (const k of tplKeys) {
+          maps[k].setView([pt.lat, pt.lon], Math.max(maps[k].getZoom(), 16));
+        }
+      };
+      intervListEl.appendChild(div);
+    });
+  }
+  document.getElementById("intervCount").textContent = String(totalInterv);
+
+  // Frame state & preloading cache
+  let curFrame = 0;
+  let playing = false;
+  let timerId = null;
+  let speedMul = 1.0;
+  const imgCache = new Map();
+
+  function frameUrl(tplKey, frameObj) {
+    return D.templates[tplKey].dir + "/frame_" + String(frameObj.idx).padStart(5, "0") + ".png";
+  }
+
+  function preloadAround(idx) {
+    for (let d = 0; d <= 5; d++) {
+      const fi = idx + d;
+      if (fi >= D.frames.length) break;
+      for (const k of tplKeys) {
+        const u = frameUrl(k, D.frames[fi]);
+        if (!imgCache.has(u)) {
+          const im = new Image();
+          im.src = u;
+          imgCache.set(u, im);
+        }
+      }
+    }
+  }
+
+  const slider = document.getElementById("timeSlider");
+  slider.max = String(Math.max(0, D.frames.length - 1));
+
+  function updateTemporalMarkers(tSec) {
+    for (const k of tplKeys) {
+      const m = maps[k];
+      for (const item of markerPools[k]) {
+        const age = tSec - item.pt.t_sec;
+        if (age < 0) {
+          if (item.visible) { m.removeLayer(item.marker); item.visible = false; }
+          continue;
+        }
+        if (item.tl.mode === "rouge_puis_vert") {
+          const st = age <= item.tl.fenetre_sec ? "red" : "green";
+          if (!item.visible) { item.marker.addTo(m); item.visible = true; }
+          if (item.state !== st) {
+            if (st === "red") {
+              item.marker.setStyle({ radius: 7, fillColor: "#e31a1c", weight: 1.5 });
+            } else {
+              item.marker.setStyle({ radius: 4, fillColor: "#33a02c", weight: 0.9 });
+            }
+            item.state = st;
+          }
+        } else {
+          if (!item.visible) { item.marker.addTo(m); item.visible = true; }
+        }
+      }
+    }
+  }
+
+  function drawHyeto(curIdx) {
+    const box = document.getElementById("hyetoBox");
+    const H = D.hyeto;
+    if (!H || !D.frames.length) { box.style.display = "none"; return; }
+    const cvs = document.getElementById("hyetoCanvas");
+    const w = cvs.clientWidth || 340, h = cvs.clientHeight || 92;
+    if (cvs.width !== w || cvs.height !== h) { cvs.width = w; cvs.height = h; }
+    const ctx = cvs.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+
+    const pl = 28, pr = 28, pt = 14, pb = 14;
+    const pw = w - pl - pr, ph = h - pt - pb;
+    const maxT = Math.max(1e-3, D.frames[D.frames.length - 1].t_h);
+    const maxInt = Math.max(5, ...(H.raw_int || [0]), ...(H.net_int || [0])) * 1.15;
+    const maxCum = Math.max(5, ...(H.raw_cum || [0]), ...(H.net_cum || [0])) * 1.15;
+
+    ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
+    ctx.strokeRect(pl, pt, pw, ph);
+
+    // Inverted raw bars (#00D8FF)
+    if (H.raw_t_h && H.raw_t_h.length) {
+      const bw = Math.max(2, (pw / Math.max(8, H.raw_t_h.length)) * 0.85);
+      ctx.fillStyle = "rgba(0, 216, 255, 0.78)";
+      for (let i = 0; i < H.raw_t_h.length; i++) {
+        if (H.raw_t_h[i] > maxT) continue;
+        const x = pl + (H.raw_t_h[i] / maxT) * pw;
+        const bh = (H.raw_int[i] / maxInt) * ph;
+        ctx.fillRect(x - bw * 0.5, pt, bw, bh);
+      }
+    }
+    // Inverted net bars up to curIdx (#A020F0)
+    if (H.net_t_h && H.net_t_h.length) {
+      const bw = Math.max(2, (pw / Math.max(8, H.net_t_h.length)) * 0.85);
+      ctx.fillStyle = "rgba(160, 32, 240, 0.82)";
+      const lim = Math.min(curIdx + 1, H.net_t_h.length);
+      for (let i = 0; i < lim; i++) {
+        const x = pl + (H.net_t_h[i] / maxT) * pw;
+        const bh = (H.net_int[i] / maxInt) * ph;
+        ctx.fillRect(x - bw * 0.5, pt, bw, bh);
+      }
+    }
+    // Cumulated raw curve
+    if (H.raw_t_h && H.raw_cum && H.raw_t_h.length) {
+      ctx.strokeStyle = "#0099CC"; ctx.lineWidth = 1.4; ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < H.raw_t_h.length; i++) {
+        if (H.raw_t_h[i] > maxT) continue;
+        const x = pl + (H.raw_t_h[i] / maxT) * pw;
+        const y = pt + ph - (H.raw_cum[i] / maxCum) * ph;
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    // Cumulated net curve up to curIdx
+    if (H.net_t_h && H.net_cum && H.net_t_h.length) {
+      ctx.strokeStyle = "#7A1FA2"; ctx.lineWidth = 1.6; ctx.beginPath();
+      const lim = Math.min(curIdx + 1, H.net_t_h.length);
+      for (let i = 0; i < lim; i++) {
+        const x = pl + (H.net_t_h[i] / maxT) * pw;
+        const y = pt + ph - (H.net_cum[i] / maxCum) * ph;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    // Live red cursor
+    const cx = pl + (D.frames[curIdx].t_h / maxT) * pw;
+    ctx.strokeStyle = "#e31a1c"; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(cx, pt); ctx.lineTo(cx, pt + ph); ctx.stroke();
+
+    ctx.fillStyle = "#0f172a"; ctx.font = "bold 9px sans-serif";
+    ctx.fillText("Hyetogramme (Brut Cyan / Net Magenta)", pl, 10);
+  }
+
+  function setFrame(idx) {
+    if (!D.frames.length) return;
+    curFrame = Math.max(0, Math.min(idx, D.frames.length - 1));
+    const fr = D.frames[curFrame];
+    slider.value = String(curFrame);
+    document.getElementById("timeDisplay").textContent = fr.dt_str;
+    document.getElementById("frameCounter").textContent = "Pas " + (curFrame + 1) + " / " + D.frames.length;
+    document.getElementById("hourCounter").textContent = "t = " + fr.t_h.toFixed(2) + " h";
+
+    for (const k of tplKeys) {
+      const url = frameUrl(k, fr);
+      const act = ovActive[k];
+      const stby = ovStandby[k];
+      if (stby) {
+        stby.setUrl(url);
+        stby.setOpacity(currentOpacity);
+        if (act) act.setOpacity(0);
+        ovActive[k] = stby;
+        ovStandby[k] = act;
+      } else if (act) {
+        act.setUrl(url);
+      }
+    }
+    updateTemporalMarkers(fr.t_sec);
+    drawHyeto(curFrame);
+    preloadAround(curFrame);
+  }
+
+  function startTimer() {
+    stopTimer();
+    const intervalMs = Math.max(40, Math.round(1000 / ((D.fps_defaut || 5) * speedMul)));
+    timerId = setInterval(() => {
+      const nxt = curFrame + 1 < D.frames.length ? curFrame + 1 : 0;
+      setFrame(nxt);
+    }, intervalMs);
+  }
+  function stopTimer() {
+    if (timerId !== null) { clearInterval(timerId); timerId = null; }
+  }
+  function togglePlay() {
+    playing = !playing;
+    document.getElementById("btnPlay").innerHTML = playing ? "&#10074;&#10074;" : "&#9654;";
+    if (playing) startTimer(); else stopTimer();
+  }
+
+  document.getElementById("btnPlay").onclick = togglePlay;
+  document.getElementById("btnFirst").onclick = () => setFrame(0);
+  document.getElementById("btnLast").onclick = () => setFrame(D.frames.length - 1);
+  document.getElementById("btnPrev").onclick = () => setFrame(curFrame - 1);
+  document.getElementById("btnNext").onclick = () => setFrame(curFrame + 1);
+  slider.oninput = () => setFrame(parseInt(slider.value, 10));
+
+  document.getElementById("speedSelect").onchange = (e) => {
+    speedMul = parseFloat(e.target.value) || 1.0;
+    if (playing) startTimer();
+  };
+
+  document.getElementById("opacitySlider").oninput = (e) => {
+    currentOpacity = parseInt(e.target.value, 10) / 100.0;
+    document.getElementById("opacityVal").textContent = e.target.value + "%";
+    for (const k of tplKeys) {
+      if (ovActive[k]) ovActive[k].setOpacity(currentOpacity);
+    }
+  };
+
+  document.getElementById("basemapSelect").onchange = (e) => {
+    const val = e.target.value;
+    for (const k of tplKeys) {
+      const m = maps[k];
+      if (baseLayers[k]) m.removeLayer(baseLayers[k]);
+      const nl = makeTileLayer(val);
+      if (nl) nl.addTo(m);
+      baseLayers[k] = nl;
+      const pane = document.getElementById("pane_" + k);
+      if (val === "ign_ortho_bw") pane.classList.add("basemap-bw");
+      else pane.classList.remove("basemap-bw");
+    }
+  };
+
+  document.querySelectorAll("[data-view]").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("[data-view]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const v = btn.getAttribute("data-view");
+      tplKeys.forEach((k) => {
+        const pane = document.getElementById("pane_" + k);
+        if (v === "both" || v === k) pane.classList.remove("hidden");
+        else pane.classList.add("hidden");
+      });
+      setTimeout(() => tplKeys.forEach((k) => maps[k].invalidateSize()), 60);
+    };
+  });
+
+  document.getElementById("btnFitZoom").onclick = () => {
+    tplKeys.forEach((k) => maps[k].fitBounds(mapBounds));
+  };
+
+  const drawer = document.getElementById("intervDrawer");
+  document.getElementById("btnToggleInterv").onclick = () => {
+    drawer.classList.toggle("collapsed");
+    setTimeout(() => tplKeys.forEach((k) => maps[k].invalidateSize()), 60);
+  };
+  document.getElementById("btnCloseInterv").onclick = () => {
+    drawer.classList.add("collapsed");
+    setTimeout(() => tplKeys.forEach((k) => maps[k].invalidateSize()), 60);
+  };
+
+  document.getElementById("hyetoCanvas").onclick = (e) => {
+    if (!D.frames.length) return;
+    const rect = e.target.getBoundingClientRect();
+    const pl = 28, pr = 28, pw = Math.max(1, rect.width - pl - pr);
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - pl) / pw));
+    const maxT = D.frames[D.frames.length - 1].t_h;
+    const targetH = ratio * maxT;
+    let best = 0, bestDiff = Infinity;
+    D.frames.forEach((fr, fi) => {
+      const df = Math.abs(fr.t_h - targetH);
+      if (df < bestDiff) { bestDiff = df; best = fi; }
+    });
+    setFrame(best);
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+    else if (e.code === "ArrowRight") setFrame(curFrame + 1);
+    else if (e.code === "ArrowLeft") setFrame(curFrame - 1);
+  });
+
+  setFrame(0);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def write_dashboard_files(
+    out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
+    frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None
+):
+    """Write out_dir/dashboard_data.js and out_dir/dashboard.html."""
+    os.makedirs(out_dir, exist_ok=True)
+    logo_data_uri = None
+    if logo_file and os.path.exists(logo_file):
+        ext = os.path.splitext(logo_file)[1].lower().lstrip(".")
+        mime = "image/png" if ext == "png" else "image/jpeg"
+        with open(logo_file, "rb") as fh:
+            b64 = base64.b64encode(fh.read()).decode("ascii")
+        logo_data_uri = f"data:{mime};base64,{b64}"
+
+    payload = {
+        "titre_evt": str(titre_evt or "Cartino2D").replace("\\n", "\n"),
+        "fps_defaut": int(fps_defaut),
+        "bounds_wgs84": bounds_wgs84,
+        "valid_zone_rings": _polygons_to_wgs84_coords(polygons, crs_epsg),
+        "frames": frames_meta,
+        "templates": templates_meta,
+        "temporal_layers": temporal_layers,
+        "hyeto": hyeto_dict,
+        "logo_data_uri": logo_data_uri,
+    }
+
+    data_js_path = os.path.join(out_dir, "dashboard_data.js")
+    with open(data_js_path, "w", encoding="utf-8") as fh:
+        fh.write("window.DASHBOARD_DATA = ")
+        json.dump(payload, fh, ensure_ascii=False)
+        fh.write(";\n")
+
+    first_line = payload["titre_evt"].splitlines()[0] if payload["titre_evt"] else "Cartino2D Dashboard"
+    html_text = DASHBOARD_HTML_TEMPLATE.replace("__PAGE_TITLE__", html.escape(first_line))
+    html_path = os.path.join(out_dir, "dashboard.html")
+    with open(html_path, "w", encoding="utf-8") as fh:
+        fh.write(html_text)
+    return html_path, data_js_path
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: Cartino2D_Etape18_Dashboard_python.py <config_dashboard.json>")
+
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+
+    res_file = cfg["res_file"]
+    out_dir = cfg["out_dir"]
+    crs_epsg = int(cfg.get("crs_epsg", 2154))
+    max_frames = cfg.get("max_frames")
+
+    polygons = load_valid_zone_polygons(cfg.get("valid_zone_file"))
+    oh_pts = load_point_coords(cfg.get("ouv_hydrau_file"))
+    oh_buf_m = float(cfg.get("ouv_hydrau_buf_m", 15.0))
+    rain_data = load_spatial_rain_txt(cfg.get("pluie_file"))
+
+    with open(res_file, "rb") as fh:
+        header = read_serafin_header(fh)
+        data_start, frame_bytes, n_frames = get_serafin_layout(fh, header)
+        if max_frames is not None:
+            n_frames = min(n_frames, int(max_frames))
+
+        t0_dt = parse_datetime_value(cfg.get("t0_override")) if cfg.get("t0_override") else header["t0"]
+        temporal_layers = load_temporal_layers_rich(
+            cfg.get("couches_temporelles"), polygons=polygons, crs_epsg=crs_epsg, t0_dt=t0_dt
+        )
+
+        ikle = header["ikle"]
+        tri = mtri.Triangulation(header["x"], header["y"], ikle)
+        if polygons:
+            bounds_src = compute_zone_bounds(polygons, margin_ratio=0.02)
+        else:
+            bounds_src = (
+                float(header["x"].min()),
+                float(header["x"].max()),
+                float(header["y"].min()),
+                float(header["y"].max()),
+            )
+
+        res_source_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+        raw_res_m = get_raster_resolution_m(res_source_path) if res_source_path else None
+        target_res_m = max(1.0, raw_res_m) if raw_res_m is not None else None
+        (
+            _tri_idx,
+            valid_mask,
+            _in_zone,
+            xx_valid,
+            yy_valid,
+            bounds_wgs84,
+            dx_ground,
+        ) = build_mercator_grid_lookup(
+            tri, bounds_src, crs_epsg, polygons=polygons, res_m=target_res_m
+        )
+        grid_ny, grid_nx = valid_mask.shape
+        print(
+            f"[Python] Grille dashboard : {grid_nx}x{grid_ny} px "
+            f"(res={dx_ground / grid_nx:.2f} m/px)",
+            flush=True,
+        )
+
+        valid_tris = _tri_idx[valid_mask]
+        n0, n1, n2, w0, w1, w2 = compute_barycentric_weights(
+            header["x"], header["y"], ikle, valid_tris, xx_valid, yy_valid
+        )
+        oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
+
+        clean_bottom_path = cfg.get("bottom_clean_file") or cfg.get("mnt_nat_file")
+        free_surf_idx = try_match_variable_index(header["var_names"], ["FREE SURFACE", "SURFACE LIBRE"])
+        bottom_idx = try_match_variable_index(header["var_names"], ["BOTTOM", "FOND"])
+        z_clean = None
+        if clean_bottom_path and (free_surf_idx is not None or bottom_idx is not None):
+            z_clean = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
+
+        tpl_var_idx = {}
+        needed_vars = []
+        if z_clean is not None:
+            for vi in (free_surf_idx, bottom_idx):
+                if vi is not None and vi not in needed_vars:
+                    needed_vars.append(vi)
+
+        templates_meta = {}
+        for tpl_name, tpl_cfg in cfg["templates"].items():
+            v_idx = match_variable_index(header["var_names"], tpl_cfg.get("dataset"))
+            tpl_var_idx[tpl_name] = v_idx
+            if v_idx not in needed_vars:
+                needed_vars.append(v_idx)
+            style_info = parse_qml_colormap(tpl_cfg["qml"])
+            pal = build_qml_palette(style_info)
+            templates_meta[tpl_name] = {
+                "title": pal["legend_title"],
+                "dir": f"overlays/{tpl_name}",
+                "legend": pal["legend"],
+            }
+
+        _, f0_vals = read_serafin_frame_at(fh, data_start, frame_bytes, header, 0, needed_vars)
+        hole_mask = None
+        if z_clean is not None:
+            hole_mask = oh_mask.copy()
+            if bottom_idx is not None and bottom_idx in f0_vals:
+                bot0 = interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+                hole_mask |= np.isfinite(z_clean) & ((z_clean - bot0) > 2.0)
+
+        base_oh_arrays = {}
+        if z_clean is None and np.any(oh_mask):
+            for tpl_name, v_idx in tpl_var_idx.items():
+                ds_low = (cfg["templates"][tpl_name].get("dataset") or "").lower()
+                if "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower():
+                    s0 = interp_nodal(f0_vals[v_idx], n0, n1, n2, w0, w1, w2)
+                    base_oh_arrays[f"base_oh_{tpl_name}"] = s0[oh_mask].copy()
+
+        runoff_idx = None
+        if cfg.get("show_runoff_inset", False):
+            try:
+                runoff_idx = match_variable_index(header["var_names"], cfg.get("runoff_var", "ACC RUNOFF"))
+            except KeyError:
+                runoff_idx = None
+
+        hyeto_dict = None
+        net_t_h, net_int, net_cum = [], [], []
+        if runoff_idx is not None:
+            prev_acc, prev_t = None, None
+            for k in range(n_frames):
+                tk, kv = read_serafin_frame_at(fh, data_start, frame_bytes, header, k, [runoff_idx])
+                acc_node = kv[runoff_idx] * 1000.0
+                if prev_acc is None or prev_t is None:
+                    step_node = np.zeros_like(acc_node)
+                    dt_s = 900.0
+                else:
+                    step_node = np.maximum(0.0, acc_node - prev_acc)
+                    dt_s = max(float(tk - prev_t), 1.0)
+                prev_acc = acc_node.copy()
+                prev_t = tk
+                net_t_h.append(round(float(tk) / 3600.0, 4))
+                net_int.append(round(float(np.mean(step_node)) * (3600.0 / dt_s), 3))
+                net_cum.append(round(float(np.mean(acc_node)), 3))
+
+        if rain_data is not None or net_t_h:
+            hyeto_dict = {
+                "raw_t_h": [round(float(x), 4) for x in (rain_data["t_sec"] / 3600.0)] if rain_data else [],
+                "raw_int": (
+                    [round(float(x), 3) for x in (rain_data["mean_raw_mm"] * (3600.0 / rain_data["dt_rain_sec"]))]
+                    if rain_data
+                    else []
+                ),
+                "raw_cum": [round(float(x), 3) for x in rain_data["cum_raw_mm"]] if rain_data else [],
+                "net_t_h": net_t_h,
+                "net_int": net_int,
+                "net_cum": net_cum,
+            }
+
+    cache_path = os.path.join(out_dir, "_dash_static_cache.npz")
+    save_kwargs = {
+        "valid_mask": valid_mask,
+        "n0": n0,
+        "n1": n1,
+        "n2": n2,
+        "w0": w0,
+        "w1": w1,
+        "w2": w2,
+        "oh_mask": oh_mask,
+    }
+    if z_clean is not None:
+        save_kwargs["z_clean"] = z_clean
+    if hole_mask is not None:
+        save_kwargs["hole_mask"] = hole_mask
+    save_kwargs.update(base_oh_arrays)
+    np.savez(cache_path, **save_kwargs)
+
+    meta = {
+        "t0_iso": t0_dt.isoformat(),
+        "free_surf_idx": free_surf_idx,
+        "bottom_idx": bottom_idx,
+        "needed_vars": needed_vars,
+        "tpl_var_idx": tpl_var_idx,
+        "has_z_clean": z_clean is not None,
+        "has_hole_mask": hole_mask is not None,
+        "base_oh_keys": [k.replace("base_oh_", "") for k in base_oh_arrays.keys()],
+    }
+
+    req_workers = cfg.get("n_workers")
+    if req_workers is None:
+        n_workers = min(max(1, (os.cpu_count() or 2) - 1), 6, max(1, n_frames))
+    else:
+        n_workers = max(1, min(int(req_workers), max(1, n_frames)))
+
+    frames_meta = []
+    try:
+        if n_workers <= 1 or n_frames <= 4:
+            frames_meta = _export_chunk_worker(
+                {"cfg": cfg, "cache_path": cache_path, "start_idx": 0, "end_idx": n_frames, "meta": meta}
+            )
+        else:
+            chunk = int(math.ceil(n_frames / float(n_workers)))
+            tasks = [
+                {
+                    "cfg": cfg,
+                    "cache_path": cache_path,
+                    "start_idx": s,
+                    "end_idx": min(s + chunk, n_frames),
+                    "meta": meta,
+                }
+                for s in range(0, n_frames, chunk)
+            ]
+            with ProcessPoolExecutor(max_workers=n_workers) as pool:
+                for part in pool.map(_export_chunk_worker, tasks):
+                    frames_meta.extend(part)
+    finally:
+        if os.path.exists(cache_path):
+            os.remove(cache_path)
+
+    html_path, _ = write_dashboard_files(
+        out_dir=out_dir,
+        titre_evt=cfg.get("titre_evt", ""),
+        fps_defaut=int(cfg.get("fps_defaut", 5)),
+        bounds_wgs84=bounds_wgs84,
+        polygons=polygons,
+        crs_epsg=crs_epsg,
+        frames_meta=frames_meta,
+        templates_meta=templates_meta,
+        temporal_layers=temporal_layers,
+        hyeto_dict=hyeto_dict,
+        logo_file=cfg.get("logo_file"),
+    )
+    print(f"[Python] Dashboard genere : {html_path} ({len(frames_meta)} pas)", flush=True)
+
+
+if __name__ == "__main__":
+    main()
