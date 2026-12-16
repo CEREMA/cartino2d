@@ -27,6 +27,7 @@ from Cartino2D_Etape17_Video_python import (
     filter_points_in_polygons,
     get_raster_resolution_m,
     get_serafin_layout,
+    heal_oh_z_clean,
     interp_nodal,
     load_point_coords,
     load_spatial_rain_txt,
@@ -1453,7 +1454,9 @@ def main():
                 float(header["y"].max()),
             )
 
-        res_source_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+        res_source_path = (
+            cfg.get("mnt_final_file") or cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+        )
         raw_res_m = get_raster_resolution_m(res_source_path) if res_source_path else None
         target_res_m = max(1.0, raw_res_m) if raw_res_m is not None else None
         (
@@ -1482,7 +1485,7 @@ def main():
         )
         oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
 
-        clean_bottom_path = cfg.get("bottom_clean_file") or cfg.get("mnt_nat_file")
+        clean_bottom_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
         free_surf_idx = try_match_variable_index(header["var_names"], ["FREE SURFACE", "SURFACE LIBRE"])
         bottom_idx = try_match_variable_index(header["var_names"], ["BOTTOM", "FOND"])
         depth_idx = try_match_variable_index(
@@ -1494,7 +1497,7 @@ def main():
 
         tpl_var_idx = {}
         needed_vars = []
-        if z_clean is not None or np.any(oh_mask):
+        if z_clean is not None or np.any(oh_mask) or len(oh_pts) > 0:
             for vi in (free_surf_idx, bottom_idx, depth_idx):
                 if vi is not None and vi not in needed_vars:
                     needed_vars.append(vi)
@@ -1514,21 +1517,34 @@ def main():
             }
 
         _, f0_vals = read_serafin_frame_at(fh, data_start, frame_bytes, header, 0, needed_vars)
+        bot0 = (
+            interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+            if (bottom_idx is not None and bottom_idx in f0_vals)
+            else None
+        )
+        n_healed = 0
+        if free_surf_idx is not None or bottom_idx is not None:
+            if z_clean is not None or (bot0 is not None and len(oh_pts) > 0):
+                z_clean, n_healed = heal_oh_z_clean(
+                    z_clean, bot0, xx_valid, yy_valid, oh_pts, oh_buf_m
+                )
+
         hole_mask = None
-        if z_clean is not None:
+        if z_clean is not None and (free_surf_idx is not None or bottom_idx is not None):
             hole_mask = oh_mask.copy()
-            if bottom_idx is not None and bottom_idx in f0_vals:
-                bot0 = interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+            if bot0 is not None:
                 hole_mask |= np.isfinite(z_clean) & ((z_clean - bot0) > 2.0)
             n_oh_corr = int(np.sum(hole_mask & np.isfinite(z_clean)))
+            src_lbl = os.path.basename(clean_bottom_path) if clean_bottom_path else "BOTTOM+rim"
             print(
-                f"[Python] Anti-trous Etape 8 OH actif (HWH + HSF) : {n_oh_corr} pixels corriges",
+                f"[Python] Anti-trous Etape 8 OH actif (HWH + HSF) : {n_oh_corr} pixels corriges "
+                f"(source={src_lbl}, rebouches_auto={n_healed})",
                 flush=True,
             )
         else:
             missing_oh = []
-            if not clean_bottom_path:
-                missing_oh.append("bottom_clean/MNT")
+            if not clean_bottom_path and len(oh_pts) == 0:
+                missing_oh.append("bottom_clean/MNT/OuvHydrau")
             if free_surf_idx is None and bottom_idx is None:
                 missing_oh.append("FREE SURFACE/BOTTOM dans .res")
             print(

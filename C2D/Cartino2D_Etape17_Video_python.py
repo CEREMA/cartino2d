@@ -307,6 +307,46 @@ def apply_etape8_antihole(sampled, z_clean, hole_mask, fs_vals=None, bottom_vals
     return out
 
 
+def heal_oh_z_clean(z_clean, bot0, xx_valid, yy_valid, oh_pts, oh_buf_m):
+    """Fill dug OH pits in z_clean/bot0 using median elevation of surrounding natural terrain ring."""
+    if z_clean is not None:
+        z_out = z_clean.copy()
+    elif bot0 is not None:
+        z_out = bot0.copy()
+    else:
+        return None, 0
+    if len(oh_pts) == 0:
+        return z_out, 0
+
+    r_in2 = float(oh_buf_m) ** 2
+    r_out = float(oh_buf_m) + 15.0
+    r_out2 = r_out ** 2
+    all_oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
+    n_healed = 0
+    for ox, oy in oh_pts:
+        box = (np.abs(xx_valid - ox) <= r_out) & (np.abs(yy_valid - oy) <= r_out)
+        if not np.any(box):
+            continue
+        dx = xx_valid[box] - ox
+        dy = yy_valid[box] - oy
+        d2 = dx * dx + dy * dy
+        pit_sub = d2 <= r_in2
+        ring_sub = (~all_oh_mask[box]) & (d2 > r_in2) & (d2 <= r_out2)
+        if np.any(pit_sub) and np.any(ring_sub):
+            z_ring_vals = z_out[box][ring_sub]
+            if not np.any(np.isfinite(z_ring_vals)):
+                continue
+            z_rim = float(np.nanmedian(z_ring_vals))
+            if np.isfinite(z_rim):
+                pit_vals = z_out[box][pit_sub]
+                need_sub = pit_sub.copy()
+                need_sub[pit_sub] = (~np.isfinite(pit_vals)) | (pit_vals < (z_rim - 1.5))
+                if np.any(need_sub):
+                    z_out[np.flatnonzero(box)[need_sub]] = z_rim
+                    n_healed += 1
+    return z_out, n_healed
+
+
 def match_variable_index(var_names, target_name):
     """Find variable index matching target_name (exact then substring, case-insensitive)."""
     if not target_name:
@@ -2385,7 +2425,9 @@ def main():
                 float(header["y"].max()),
             )
 
-        res_source_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+        res_source_path = (
+            cfg.get("mnt_final_file") or cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
+        )
         raw_res_m = get_raster_resolution_m(res_source_path) if res_source_path else None
         target_res_m = max(1.0, raw_res_m) if raw_res_m is not None else None
         tri_idx, valid_mask, in_zone, xx_valid, yy_valid = build_grid_lookup(
@@ -2410,7 +2452,7 @@ def main():
         )
         oh_mask = build_oh_mask(xx_valid, yy_valid, oh_pts, oh_buf_m)
 
-        clean_bottom_path = cfg.get("bottom_clean_file") or cfg.get("mnt_nat_file")
+        clean_bottom_path = cfg.get("mnt_nat_file") or cfg.get("bottom_clean_file")
         free_surf_idx = try_match_variable_index(
             header["var_names"], ["FREE SURFACE", "SURFACE LIBRE"]
         )
@@ -2420,15 +2462,12 @@ def main():
         z_clean = None
         if clean_bottom_path and (free_surf_idx is not None or bottom_idx is not None):
             z_clean = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
-            print(
-                f"[Python] Anti-trous Etape 8 : {os.path.basename(clean_bottom_path)} charge "
-                f"(fs_idx={free_surf_idx}, bottom_idx={bottom_idx})",
-                flush=True,
-            )
 
         z_for_basemap = z_clean
-        if z_for_basemap is None and clean_bottom_path:
-            z_for_basemap = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
+        if z_for_basemap is None and (cfg.get("mnt_final_file") or clean_bottom_path):
+            z_for_basemap = sample_raster_at_points(
+                cfg.get("mnt_final_file") or clean_bottom_path, xx_valid, yy_valid
+            )
         elif z_for_basemap is None and bottom_idx is not None:
             _, b0_vals = read_serafin_frame_at(
                 fh, data_start, frame_bytes, header, 0, [bottom_idx]
@@ -2479,7 +2518,7 @@ def main():
         needed_vars = []
         if runoff_idx is not None:
             needed_vars.append(runoff_idx)
-        if z_clean is not None:
+        if z_clean is not None or len(oh_pts) > 0:
             if free_surf_idx is not None and free_surf_idx not in needed_vars:
                 needed_vars.append(free_surf_idx)
             if bottom_idx is not None and bottom_idx not in needed_vars:
@@ -2495,18 +2534,30 @@ def main():
             if v_idx not in needed_vars:
                 needed_vars.append(v_idx)
 
-        # Read frame 0 once to precompute hole_mask and base_oh fallback
+        # Read frame 0 once to precompute z_clean rim healing, hole_mask, and base_oh fallback
         _, f0_vals = read_serafin_frame_at(
             fh, data_start, frame_bytes, header, 0, needed_vars
         )
+        bot0 = (
+            interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+            if (bottom_idx is not None and bottom_idx in f0_vals)
+            else None
+        )
+        n_healed = 0
+        if free_surf_idx is not None or bottom_idx is not None:
+            if z_clean is not None or (bot0 is not None and len(oh_pts) > 0):
+                z_clean, n_healed = heal_oh_z_clean(
+                    z_clean, bot0, xx_valid, yy_valid, oh_pts, oh_buf_m
+                )
+
         hole_mask = None
-        if z_clean is not None:
+        if z_clean is not None and (free_surf_idx is not None or bottom_idx is not None):
             hole_mask = oh_mask.copy()
-            if bottom_idx is not None and bottom_idx in f0_vals:
-                bot0 = interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+            if bot0 is not None:
                 hole_mask |= np.isfinite(z_clean) & ((z_clean - bot0) > 2.0)
+            src_lbl = os.path.basename(clean_bottom_path) if clean_bottom_path else "BOTTOM+rim"
             print(
-                f"[Python] Anti-trous Etape 8 actif ({os.path.basename(clean_bottom_path)}) : "
+                f"[Python] Anti-trous Etape 8 actif (source={src_lbl}, rebouches_auto={n_healed}) : "
                 f"{int(np.sum(hole_mask & np.isfinite(z_clean)))} pixels corriges",
                 flush=True,
             )

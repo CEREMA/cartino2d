@@ -17,11 +17,13 @@ valid_zone_file <- NULL
 # Ouvrages hydrauliques (anti-trous Etape 8 : max(FREE SURFACE - Bottom_clean, 0))
 # - ouv_hydrau_file   : NULL = recherche auto de OuvHydrau_PtDebFin.shp/.gpkg
 # - bottom_clean_file : NULL = recherche auto de *_Bottom_m.gpkg (rebouche Etape 8)
-# - mnt_nat_file      : NULL = recherche auto de MNTFinal.gpkg (resolution >= 1 m + repli MNT)
+# - mnt_nat_file      : NULL = recherche auto de MNT.vrt / *_MNT.vrt (MNT naturel sans trous OH)
+# - mnt_final_file    : NULL = recherche auto de MNTFinal.gpkg (resolution >= 1 m uniquement)
 ouv_hydrau_file   <- NULL
 ouv_hydrau_buf_m  <- 15
 bottom_clean_file <- NULL
 mnt_nat_file      <- NULL
+mnt_final_file    <- NULL
 
 # Encarts pluie/ruissellement (palette Meteo-France) :
 # - ACC RUNOFF (cumul) + RUNOFF (lame/pas) + carte pluie brute + hyetogramme
@@ -489,8 +491,13 @@ executer_etape_video <- function() {
   )
   mnt_nat_path <- detect_nearby_pattern(
     mnt_nat_file, res_file,
-    c("^MNTFinal\\.gpkg$", "^MNTFinal\\.tif$", "^MNT\\.vrt$", "_MNT\\.vrt$"),
+    c("^MNT\\.vrt$", "_MNT\\.vrt$"),
     "mnt_nat_file"
+  )
+  mnt_final_path <- detect_nearby_pattern(
+    mnt_final_file, res_file,
+    c("^MNTFinal\\.gpkg$", "^MNTFinal\\.tif$"),
+    "mnt_final_file"
   )
   rain_txt_name <- paste0(tools::file_path_sans_ext(basename(res_file)), ".txt")
   pluie_path  <- detect_nearby_vector(
@@ -532,6 +539,7 @@ executer_etape_video <- function() {
     ouv_hydrau_buf_m    = as.numeric(ouv_hydrau_buf_m),
     bottom_clean_file   = bottom_clean_path,
     mnt_nat_file        = mnt_nat_path,
+    mnt_final_file      = mnt_final_path,
     show_runoff_inset   = isTRUE(show_runoff_inset),
     runoff_var          = runoff_var,
     pluie_file          = pluie_path,
