@@ -41,8 +41,9 @@ pluie_file        <- NULL
 logo_file       <- "C2D/_Cartino2D_Qml_et_autre/VIDEOS/Logo RF Cerema horizontal.jpg"
 basemap_source  <- "auto"
 fond_carte_file <- NULL
-basemap_blur    <- 2L
-basemap_alpha   <- 0.55
+basemap_blur       <- 2L
+basemap_alpha      <- 0.55
+hillshade_z_factor <- 3.5  # Exageration verticale du hillshade MNT multiplie a la basemap (0 = desactive)
 crs_epsg        <- 2154L
 
 # Moteur de rendu :
@@ -539,6 +540,7 @@ executer_etape_video <- function() {
     fond_carte_file     = fond_resolved,
     basemap_blur        = as.integer(basemap_blur),
     basemap_alpha       = as.numeric(basemap_alpha),
+    hillshade_z_factor  = as.numeric(hillshade_z_factor),
     crs_epsg            = as.integer(crs_epsg),
     t0_override         = t0_override,
     titre_evt           = titre_evt,

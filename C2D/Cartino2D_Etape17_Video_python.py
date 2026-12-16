@@ -1017,7 +1017,28 @@ def _read_local_basemap_rgb(raster_path, bounds, grid_shape):
     return sampled
 
 
-def build_hillshade_rgb(z_grid, dx_px, dy_px):
+def build_hillshade_factor(z_grid, dx_px, dy_px, z_factor=3.5, azimuth=315.0, altitude=35.0):
+    """Compute an exaggerated 2D terrain hillshade multiplier in [0.55, 1.10]."""
+    filled = z_grid.astype(np.float64, copy=True)
+    nan_mask = ~np.isfinite(filled)
+    if np.all(nan_mask):
+        return np.ones(z_grid.shape, dtype=np.float32)
+    if np.any(nan_mask):
+        filled[nan_mask] = float(np.nanmedian(filled))
+    gy, gx = np.gradient(filled, dy_px, dx_px)
+    zf = float(z_factor)
+    gx *= zf
+    gy *= zf
+    slope = np.arctan(np.hypot(gx, gy))
+    aspect = np.arctan2(-gx, gy)
+    az = math.radians(azimuth)
+    alt = math.radians(altitude)
+    hs = math.sin(alt) * np.cos(slope) + math.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    hs = np.clip(hs, 0.0, 1.0)
+    return (0.55 + 0.55 * hs).astype(np.float32)
+
+
+def build_hillshade_rgb(z_grid, dx_px, dy_px, z_factor=3.5):
     """Compute a soft neutral-grey terrain hillshade RGB (H, W, 3) from elevation grid."""
     filled = z_grid.astype(np.float64, copy=True)
     nan_mask = ~np.isfinite(filled)
@@ -1026,27 +1047,32 @@ def build_hillshade_rgb(z_grid, dx_px, dy_px):
     if np.any(nan_mask):
         filled[nan_mask] = float(np.nanmedian(filled))
     gy, gx = np.gradient(filled, dy_px, dx_px)
+    zf = float(z_factor)
+    gx *= zf
+    gy *= zf
     slope = np.arctan(np.hypot(gx, gy))
     aspect = np.arctan2(-gx, gy)
     az = math.radians(315.0)
-    alt = math.radians(45.0)
+    alt = math.radians(35.0)
     hs = math.sin(alt) * np.cos(slope) + math.cos(alt) * np.sin(slope) * np.cos(az - aspect)
     hs = np.clip(hs, 0.0, 1.0)
-    grey = (0.62 + 0.33 * hs).astype(np.float32)
+    grey = np.clip(0.55 + 0.40 * hs, 0.0, 1.0).astype(np.float32)
     return np.stack([grey, grey, grey], axis=-1)
 
 
 def build_basemap_rgba(
     bounds, in_zone, valid_mask, z_clean, crs_epsg,
-    source="auto", fond_carte_file=None, blur_radius=2, alpha=0.55
+    source="auto", fond_carte_file=None, blur_radius=2, alpha=0.55,
+    hillshade_z_factor=3.5, z_hillshade=None
 ):
-    """Build blurred, desaturated basemap RGBA clipped strictly inside in_zone."""
+    """Build blurred grayscale basemap RGBA multiplied by exaggerated MNT hillshade inside in_zone."""
     if source == "none" and not fond_carte_file:
         return None
 
     h, w = in_zone.shape
     rgb = None
     used_source = None
+    z_hs = z_hillshade if z_hillshade is not None else z_clean
 
     if fond_carte_file:
         try:
@@ -1070,11 +1096,12 @@ def build_basemap_rgba(
             except Exception as exc:
                 print(f"[Python] Fond '{web_src}' indisponible ({exc})", flush=True)
 
-    if rgb is None and z_clean is not None and source in ("auto", "hillshade"):
+    if rgb is None and z_hs is not None and source in ("auto", "hillshade"):
         xmin, xmax, ymin, ymax = bounds
         z_grid = np.full((h, w), np.nan, dtype=np.float64)
-        z_grid[valid_mask] = z_clean
-        rgb = build_hillshade_rgb(z_grid, (xmax - xmin) / max(w, 1), (ymax - ymin) / max(h, 1))
+        z_grid[valid_mask] = z_hs
+        zf = float(hillshade_z_factor) if float(hillshade_z_factor) > 0.0 else 3.5
+        rgb = build_hillshade_rgb(z_grid, (xmax - xmin) / max(w, 1), (ymax - ymin) / max(h, 1), z_factor=zf)
         used_source = "hillshade_mnt"
 
     if rgb is None:
@@ -1087,10 +1114,24 @@ def build_basemap_rgba(
     if blur_radius > 0:
         rgb = box_blur_2d(rgb, radius=int(blur_radius), passes=2)
 
+    hs_tag = ""
+    if z_hs is not None and float(hillshade_z_factor) > 0.0 and used_source != "hillshade_mnt":
+        xmin, xmax, ymin, ymax = bounds
+        z_grid = np.full((h, w), np.nan, dtype=np.float64)
+        z_grid[valid_mask] = z_hs
+        hs_mult = build_hillshade_factor(
+            z_grid,
+            (xmax - xmin) / max(w, 1),
+            (ymax - ymin) / max(h, 1),
+            z_factor=float(hillshade_z_factor),
+        )
+        rgb = np.clip(rgb * hs_mult[..., None], 0.0, 1.0)
+        hs_tag = f" + hillshade_3D (z={hillshade_z_factor})"
+
     rgba = np.zeros((h, w, 4), dtype=np.float32)
     rgba[..., :3] = np.clip(rgb, 0.0, 1.0)
     rgba[..., 3] = np.where(in_zone, float(alpha), 0.0)
-    print(f"[Python] Fond de carte actif : {used_source} (flou={blur_radius}px)", flush=True)
+    print(f"[Python] Fond de carte actif : {used_source}{hs_tag} (flou={blur_radius}px)", flush=True)
     return rgba
 
 
@@ -1352,15 +1393,12 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None, hyeto_t_h=None, hyeto_in
             width=max(dt_net * 0.92, 0.02),
             color="#A020F0",
             alpha=0.82,
-            label="Pluie nette (mm/h)",
             zorder=3,
         )
         for b in bars:
             b.set_visible(False)
         net_bars = list(bars)
         max_raw_bar = max(max_raw_bar, float(np.max(hyeto_inst_net)) * 1.25)
-    else:
-        ax_h.plot([], [], color="#A020F0", linewidth=2.5, label="Pluie nette (mm/h)")
 
     (line_cum_net,) = ax_c.plot(
         [], [], color="#7A1FA2", linewidth=1.4, label="Cumul net", zorder=5
@@ -1379,6 +1417,8 @@ def _add_hyeto_inset(fig, pos, rain_data, t_end_h=None, hyeto_t_h=None, hyeto_in
     ax_h.grid(True, linestyle=":", alpha=0.4, linewidth=0.5)
 
     h1, l1 = ax_h.get_legend_handles_labels()
+    h1.append(mpatches.Patch(facecolor="#A020F0", alpha=0.82))
+    l1.append("Pluie nette (mm/h)")
     h2, l2 = ax_c.get_legend_handles_labels()
     ax_h.legend(
         h1 + h2,
@@ -1509,15 +1549,16 @@ def plan_auto_layout(
     ins_w_norm = min(0.24, 1.45 / max(map_w_est, 1.0))
     ins_h_norm = min(0.27, 1.38 / max(map_h_est, 1.0))
 
+    only_legend = (middle_mode is None) and (bottom_mode is None) and allow_legend_in_map
     specs = []
     if middle_mode == "hyeto":
         specs.append(("middle", hy_w_norm, hy_h_norm, "top_right", True))
     elif middle_mode == "rain_inst":
         specs.append(("middle", ins_w_norm, ins_h_norm, "top_right", True))
     if has_legend:
-        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right", allow_legend_in_map))
+        specs.append(("legend", leg_w_norm, leg_h_norm, "top_right", only_legend))
     if bottom_mode in ("acc", "runoff_step"):
-        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right", allow_legend_in_map))
+        specs.append(("bottom", ins_w_norm, ins_h_norm, "bottom_right", False))
 
     inside_map = {}
     leftover = []
@@ -1614,15 +1655,18 @@ def plan_auto_layout(
         ph_fig = p_top - p_bot
         gap_x = 0.012
         total_w = pw_fig - gap_x * max(0, n_bot - 1)
-        slot_w = total_w / max(1, n_bot)
         x_cursor = p_left
         strip_h = 0.175 * ph_fig
-        for name in leftover:
+        if leftover == ["legend", "bottom"]:
+            slot_widths = [0.56 * total_w, 0.44 * total_w]
+        else:
+            slot_widths = [total_w / max(1, n_bot)] * n_bot
+        for name, sw in zip(leftover, slot_widths):
             placements[name] = {
                 "in_map": False,
-                "rect": [x_cursor, p_bot + 0.005, slot_w, strip_h],
+                "rect": [x_cursor, p_bot + 0.005, sw, strip_h],
             }
-            x_cursor += slot_w + gap_x
+            x_cursor += sw + gap_x
 
     return {
         "fig_w": fig_w,
@@ -2306,6 +2350,16 @@ def main():
                 flush=True,
             )
 
+        z_for_basemap = z_clean
+        if z_for_basemap is None and clean_bottom_path:
+            z_for_basemap = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
+        elif z_for_basemap is None and bottom_idx is not None:
+            _, b0_vals = read_serafin_frame_at(
+                fh, data_start, frame_bytes, header, 0, [bottom_idx]
+            )
+            if bottom_idx in b0_vals:
+                z_for_basemap = interp_nodal(b0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
+
         shadow_rgba = build_outer_shadow_rgba(in_zone) if polygons else None
         basemap_rgba = build_basemap_rgba(
             bounds=bounds,
@@ -2317,6 +2371,8 @@ def main():
             fond_carte_file=cfg.get("fond_carte_file"),
             blur_radius=int(cfg.get("basemap_blur", 2)),
             alpha=float(cfg.get("basemap_alpha", 0.55)),
+            hillshade_z_factor=float(cfg.get("hillshade_z_factor", 3.5)),
+            z_hillshade=z_for_basemap,
         )
 
         runoff_idx = None
