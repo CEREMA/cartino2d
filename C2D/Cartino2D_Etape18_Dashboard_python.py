@@ -1050,17 +1050,26 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     <div class="tb-group">
       <span class="tb-label">Fond :</span>
       <select id="basemapSelect">
-        <option value="ign_ortho_bw" selected>IGN Ortho 20 cm (N&amp;B)</option>
-        <option value="ign_ortho">IGN Ortho (Couleur)</option>
+        <option value="ign_ortho" selected>IGN Ortho 20 cm</option>
+        <option value="ign_plan_hd">Plan IGN HD</option>
         <option value="ign_plan">Plan IGN v2</option>
         <option value="osm">OpenStreetMap</option>
         <option value="none">Fond blanc (hors-ligne)</option>
       </select>
+      <button class="tb-btn active" id="btnBasemapBW" title="Basculer Noir &amp; Blanc / Couleur">N&amp;B</button>
+      <span class="tb-label">Opac. fond :</span>
+      <input type="range" id="basemapOpacitySlider" min="0" max="100" value="100" style="width:70px;" />
+      <span id="basemapOpacityVal">100%</span>
     </div>
     <div class="tb-group">
       <span class="tb-label">Opacite :</span>
-      <input type="range" id="opacitySlider" min="0" max="100" value="85" style="width:90px;" />
+      <input type="range" id="opacitySlider" min="0" max="100" value="85" style="width:85px;" />
       <span id="opacityVal">85%</span>
+    </div>
+    <div class="tb-group" id="meshControlsGroup">
+      <button class="tb-btn" id="btnToggleMesh" title="Afficher/masquer les aretes du maillage">Maillage</button>
+      <input type="range" id="meshOpacitySlider" min="0" max="100" value="35" style="width:70px;" title="Opacite du maillage" />
+      <span id="meshOpacityVal">35%</span>
     </div>
     <div class="tb-group">
       <span class="tb-label">Pluie/Runoff :</span>
@@ -1159,11 +1168,20 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const glState = {};
   const markerPools = {};
   let currentOpacity = 0.85;
+  let basemapOpacity = 1.0;
+  let basemapBW = true;
+  let showMesh = false;
+  let meshOpacity = 0.35;
   let activeRainKey = "none";
   let rainTarget = "mini";
   let syncLock = false;
   let glReady = false;
   const glFrameCache = new Map();
+
+  if (!isWebGL) {
+    const mg = document.getElementById("meshControlsGroup");
+    if (mg) mg.style.display = "none";
+  }
 
   async function inflateZlibB64(b64) {
     const bin = atob(b64);
@@ -1185,10 +1203,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     cvs.className = "gl-overlay";
     glPane.appendChild(cvs);
 
-    let gl = cvs.getContext("webgl2", { alpha: true, premultipliedAlpha: false, antialias: false });
+    let gl = cvs.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
     let isWebGL2 = !!gl;
     if (!gl) {
-      gl = cvs.getContext("webgl", { alpha: true, premultipliedAlpha: false, antialias: false });
+      gl = cvs.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false });
       if (!gl || !gl.getExtension("OES_element_index_uint")) {
         return null;
       }
@@ -1210,13 +1228,18 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       precision mediump float;
       uniform sampler2D uPalette;
       uniform float uOpacity;
+      uniform float uWireMode;
       varying float vVal;
       void main() {
+        if (uWireMode > 0.5) {
+          gl_FragColor = vec4(0.12 * uOpacity, 0.16 * uOpacity, 0.24 * uOpacity, uOpacity);
+          return;
+        }
         float idx = floor(vVal * 255.0 + 0.5);
         if (idx < 0.5) discard;
         vec4 col = texture2D(uPalette, vec2((idx + 0.5) / 256.0, 0.5));
         if (col.a < 0.01) discard;
-        gl_FragColor = vec4(col.rgb, uOpacity);
+        gl_FragColor = vec4(col.rgb * uOpacity, uOpacity);
       }
     `;
     function compileSh(type, src) {
@@ -1249,6 +1272,17 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxU32, gl.STATIC_DRAW);
 
+    const wireIdxU32 = new Uint32Array(idxU32.length * 2);
+    for (let i = 0, w = 0; i < idxU32.length; i += 3) {
+      const a = idxU32[i], b = idxU32[i + 1], c = idxU32[i + 2];
+      wireIdxU32[w++] = a; wireIdxU32[w++] = b;
+      wireIdxU32[w++] = b; wireIdxU32[w++] = c;
+      wireIdxU32[w++] = c; wireIdxU32[w++] = a;
+    }
+    const wireIdxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wireIdxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, wireIdxU32, gl.STATIC_DRAW);
+
     const palTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, palTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -1261,11 +1295,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
     const uViewLoc = gl.getUniformLocation(prog, "uView");
     const uOpacityLoc = gl.getUniformLocation(prog, "uOpacity");
+    const uWireModeLoc = gl.getUniformLocation(prog, "uWireMode");
     const uPaletteLoc = gl.getUniformLocation(prog, "uPalette");
     gl.uniform1i(uPaletteLoc, 0);
 
     return {
-      gl, cvs, valBuf, prog, uViewLoc, uOpacityLoc, nIdx: idxU32.length, isWebGL2
+      gl, cvs, valBuf, idxBuf, wireIdxBuf, prog,
+      uViewLoc, uOpacityLoc, uWireModeLoc,
+      nIdx: idxU32.length, nWireIdx: wireIdxU32.length, isWebGL2
     };
   }
 
@@ -1304,8 +1341,20 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(st.prog);
     gl.uniform4f(st.uViewLoc, uMin, vMin, uSpan, vSpan);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1f(st.uWireModeLoc, 0.0);
     gl.uniform1f(st.uOpacityLoc, currentOpacity);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, st.idxBuf);
     gl.drawElements(gl.TRIANGLES, st.nIdx, gl.UNSIGNED_INT, 0);
+
+    if (showMesh && meshOpacity > 0.005) {
+      gl.uniform1f(st.uWireModeLoc, 1.0);
+      gl.uniform1f(st.uOpacityLoc, meshOpacity);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, st.wireIdxBuf);
+      gl.drawElements(gl.LINES, st.nWireIdx, gl.UNSIGNED_INT, 0);
+    }
   }
 
   const rainSelect = document.getElementById("rainLayerSelect");
@@ -1361,8 +1410,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   })();
 
   const TILE_URLS = {
-    ign_ortho_bw: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
-    ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+    ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+    ign_plan_hd: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
     ign_plan: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
     osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
   };
@@ -1396,8 +1445,15 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   function makeTileLayer(key) {
     if (key === "none") return null;
-    const url = TILE_URLS[key] || TILE_URLS.ign_ortho_bw;
-    return L.tileLayer(url, { maxZoom: 20, attribution: key.startsWith("ign") ? "IGN" : "OSM" });
+    const url = TILE_URLS[key] || TILE_URLS.ign_ortho;
+    const opts = {
+      maxNativeZoom: 19,
+      maxZoom: key === "ign_plan_hd" || key === "ign_ortho" ? 21 : 20,
+      opacity: basemapOpacity,
+      attribution: key.startsWith("ign") ? "IGN" : "OSM"
+    };
+    if (key === "ign_plan_hd") opts.detectRetina = true;
+    return L.tileLayer(url, opts);
   }
 
   function syncFrom(srcKey) {
@@ -1436,7 +1492,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     m.createPane("rainPane");
     m.getPane("rainPane").style.zIndex = 350;
 
-    const bl = makeTileLayer("ign_ortho_bw");
+    const bl = makeTileLayer("ign_ortho");
     if (bl) bl.addTo(m);
     baseLayers[k] = bl;
 
@@ -1781,10 +1837,38 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       const nl = makeTileLayer(val);
       if (nl) nl.addTo(m);
       baseLayers[k] = nl;
-      const pane = document.getElementById("pane_" + k);
-      if (val === "ign_ortho_bw") pane.classList.add("basemap-bw");
-      else pane.classList.remove("basemap-bw");
     }
+  };
+
+  const btnBW = document.getElementById("btnBasemapBW");
+  btnBW.onclick = () => {
+    basemapBW = !basemapBW;
+    btnBW.classList.toggle("active", basemapBW);
+    for (const k of tplKeys) {
+      const pane = document.getElementById("pane_" + k);
+      if (pane) pane.classList.toggle("basemap-bw", basemapBW);
+    }
+  };
+
+  document.getElementById("basemapOpacitySlider").oninput = (e) => {
+    basemapOpacity = parseInt(e.target.value, 10) / 100.0;
+    document.getElementById("basemapOpacityVal").textContent = e.target.value + "%";
+    for (const k of tplKeys) {
+      if (baseLayers[k]) baseLayers[k].setOpacity(basemapOpacity);
+    }
+  };
+
+  const btnMesh = document.getElementById("btnToggleMesh");
+  btnMesh.onclick = () => {
+    showMesh = !showMesh;
+    btnMesh.classList.toggle("active", showMesh);
+    if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
+  };
+
+  document.getElementById("meshOpacitySlider").oninput = (e) => {
+    meshOpacity = parseInt(e.target.value, 10) / 100.0;
+    document.getElementById("meshOpacityVal").textContent = e.target.value + "%";
+    if (isWebGL && showMesh) tplKeys.forEach((k) => drawWebGL(k));
   };
 
   function refreshRainPlacement() {
