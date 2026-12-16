@@ -16,6 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.colors as mcolors
 import matplotlib.image as mpimg
 import matplotlib.patches as mpatches
+from matplotlib.legend_handler import HandlerTuple
 from matplotlib.path import Path as MplPath
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
@@ -632,7 +633,7 @@ def load_temporal_layers(layers_cfg, polygons=None):
         ys_arr = np.array(ys, dtype=np.float64)
         xs_arr, ys_arr, dts = filter_points_in_polygons(xs_arr, ys_arr, dts, polygons)
 
-        fenetre_min = float(entry.get("fenetre_min", 15))
+        fenetre_min = float(entry.get("fenetre_min", 30))
         loaded.append(
             {
                 "nom": entry.get("nom") or os.path.basename(path),
@@ -1602,12 +1603,22 @@ def plan_auto_layout(
                 ((p_top - bot_map_bot) * fig_h),
             )
             if bot_scale > right_scale:
-                map_bot = bot_map_bot
+                actual_map_h_fig = min(
+                    p_top - bot_map_bot,
+                    (pw_fig * fig_w / max(map_aspect, 1e-6)) / max(fig_h, 1e-6),
+                )
+                extra_v = max(0.0, (p_top - bot_map_bot) - actual_map_h_fig)
+                bot_strip_h = min(0.28 * ph_fig, 0.19 * ph_fig + 0.75 * extra_v)
+                map_bot = p_bot + bot_strip_h
                 map_right = p_right
                 strip_mode = "bottom"
             else:
+                actual_map_w_fig = min(
+                    0.69 * pw_fig,
+                    (ph_fig * fig_h * map_aspect) / max(fig_w, 1e-6),
+                )
                 map_bot = p_bot
-                map_right = right_map_right
+                map_right = p_left + max(0.45 * pw_fig, actual_map_w_fig)
                 strip_mode = "right"
 
     map_w_fig = map_right - map_left
@@ -1630,16 +1641,22 @@ def plan_auto_layout(
         sb_w = max(0.06, p_right - sb_x - 0.008)
         y_cursor = p_top - 0.005
         gap = 0.025
-        heights = {}
-        for name in leftover:
-            if name == "legend":
-                heights[name] = min(0.36, leg_h_in / fig_h)
-            elif name == "middle" and middle_mode == "hyeto":
-                heights[name] = 0.24
-            else:
-                heights[name] = 0.19
-        total_h = sum(heights.values()) + gap * max(0, len(leftover) - 1)
         avail_h = (p_top - p_bot) * 0.96
+        leg_h = min(0.32, leg_h_in / fig_h) if "legend" in leftover else 0.0
+        non_leg = [name for name in leftover if name != "legend"]
+        heights = {}
+        if "legend" in leftover:
+            heights["legend"] = leg_h
+        if non_leg:
+            rem_h = max(0.10 * len(non_leg), avail_h - leg_h - gap * max(0, len(leftover) - 1))
+            weights = {
+                name: (1.25 if name == "middle" and middle_mode == "hyeto" else 1.0)
+                for name in non_leg
+            }
+            w_sum = sum(weights.values())
+            for name in non_leg:
+                heights[name] = min(0.42, rem_h * (weights[name] / max(w_sum, 1e-6)))
+        total_h = sum(heights.values()) + gap * max(0, len(leftover) - 1)
         scale_h = min(1.0, avail_h / max(total_h, 0.01))
         for name in leftover:
             hh = heights[name] * scale_h
@@ -1656,7 +1673,7 @@ def plan_auto_layout(
         gap_x = 0.012
         total_w = pw_fig - gap_x * max(0, n_bot - 1)
         x_cursor = p_left
-        strip_h = 0.175 * ph_fig
+        strip_h = max(0.15 * ph_fig, (map_bot - p_bot) - 0.012)
         if leftover == ["legend", "bottom"]:
             slot_widths = [0.56 * total_w, 0.44 * total_w]
         else:
@@ -1735,43 +1752,41 @@ def _populate_panel_axes(
 
     palette_pts = ["#e31a1c", "#1f77b4", "#ff7f0e", "#984ea3"]
     scatter_pairs = []
-    layer_handles = []
+    layer_entries = []
     for l_idx, l_item in enumerate(temporal_layers):
         if l_item["mode"] == "rouge_puis_vert":
             sc_red = ax.scatter(
-                [], [], s=52, c="#e31a1c", edgecolors="white", linewidths=0.9, zorder=7
+                [], [], s=56, c="#e31a1c", edgecolors="white", linewidths=0.9, zorder=7
             )
             sc_green = ax.scatter(
-                [], [], s=34, c="#33a02c", edgecolors="white", linewidths=0.7, zorder=6
+                [], [], s=18, c="#33a02c", edgecolors="white", linewidths=0.5, zorder=6
             )
             scatter_pairs.append((sc_red, sc_green))
-            f_min = int(round(l_item["fenetre_min"]))
-            layer_handles.append(
-                plt.Line2D(
-                    [0], [0], marker="o", color="w",
-                    label=f"{l_item['nom']} (< {f_min} min)",
-                    markerfacecolor="#e31a1c", markeredgecolor="white", markersize=7,
-                )
+            dot_red = plt.Line2D(
+                [0], [0], marker="o", color="w",
+                markerfacecolor="#e31a1c", markeredgecolor="white", markersize=7,
             )
-            layer_handles.append(
-                plt.Line2D(
-                    [0], [0], marker="o", color="w",
-                    label=f"{l_item['nom']} (>= {f_min} min)",
-                    markerfacecolor="#33a02c", markeredgecolor="white", markersize=6,
-                )
+            dot_green = plt.Line2D(
+                [0], [0], marker="o", color="w",
+                markerfacecolor="#33a02c", markeredgecolor="white", markersize=4.5,
             )
+            lbl_nom = (
+                "Interventions (pompiers)"
+                if l_item["nom"].lower() == "interventions_pompiers"
+                else l_item["nom"]
+            )
+            layer_entries.append(((dot_red, dot_green), lbl_nom))
         else:
             col = palette_pts[l_idx % len(palette_pts)]
             sc = ax.scatter(
                 [], [], s=40, c=col, edgecolors="white", linewidths=0.8, zorder=6
             )
             scatter_pairs.append((sc, None))
-            layer_handles.append(
-                plt.Line2D(
-                    [0], [0], marker="o", color="w", label=l_item["nom"],
-                    markerfacecolor=col, markeredgecolor="white", markersize=7,
-                )
+            dot_other = plt.Line2D(
+                [0], [0], marker="o", color="w",
+                markerfacecolor=col, markeredgecolor="white", markersize=7,
             )
+            layer_entries.append((dot_other, l_item["nom"]))
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
@@ -1782,12 +1797,16 @@ def _populate_panel_axes(
     draw_scale_bar(ax, xmin, xmax, ymin, ymax)
 
     handles = []
+    labels = []
     legend_title = None
     if style_info is not None:
         legend_title = style_info["legend_title"]
         for rgba, lbl in style_info["legend_entries"]:
-            handles.append(mpatches.Patch(facecolor=rgba, edgecolor="#555555", label=lbl))
-    handles.extend(layer_handles)
+            handles.append(mpatches.Patch(facecolor=rgba, edgecolor="#555555"))
+            labels.append(lbl)
+    for h_obj, lbl in layer_entries:
+        handles.append(h_obj)
+        labels.append(lbl)
 
     if handles and "legend" in placements:
         lx, ly, lw, lh = placements["legend"]["rect"]
@@ -1795,6 +1814,8 @@ def _populate_panel_axes(
         leg_fs = 6.6 if lh < 0.25 else 7.4
         fig.legend(
             handles=handles,
+            labels=labels,
+            handler_map={tuple: HandlerTuple(ndivide=None, pad=0.4)},
             title=legend_title,
             loc="upper left",
             bbox_to_anchor=(lx, ly + lh),

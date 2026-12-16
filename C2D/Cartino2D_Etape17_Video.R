@@ -104,13 +104,13 @@ n_workers  <- NULL  # NULL = auto (min(coeurs - 1, 6)), 1L = sequentiel
 # - qml         : chemin vers style QGIS optionnel (NULL si style par defaut)
 couches_temporelles <- list(
   list(
-    nom         = "Interventions_Pompiers",
+    nom         = "Interventions (pompiers)",
     path        = "D:/Cartino2D/Intemp\u00e9ries du 19 et 20 octobre 2026/bd_eau_13.shp",
     col_date    = "date",
     col_heure   = "heure",
     format_dt   = NULL,
     mode        = "rouge_puis_vert",
-    fenetre_min = 15,
+    fenetre_min = 30,
     qml         = NULL
   )
 )
