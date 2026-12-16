@@ -34,8 +34,15 @@ logo_file <- "C2D/_Cartino2D_Qml_et_autre/VIDEOS/Logo RF Cerema horizontal.jpg"
 crs_epsg  <- 2154L
 
 # Allegement prealable via run_telfile alter
+# Note : inclut FREE SURFACE et BOTTOM pour le traitement anti-trous OH (HWH & HSF).
+# Mettre do_alter <- FALSE (ou ajouter "ACC RUNOFF" a alter_vars) pour afficher ACC RUNOFF / RUNOFF.
 do_alter   <- TRUE
-alter_vars <- c("WATER DEPTH", "SCALAR FLOWRATE")
+alter_vars <- c("WATER DEPTH", "SCALAR FLOWRATE", "FREE SURFACE", "BOTTOM")
+
+# Format du livrable :
+# - TRUE  : un seul fichier dashboard.html autonome (images embarquees en base64)
+# - FALSE : dashboard.html leger + dashboard_data.js + dossier overlays/
+standalone_html <- TRUE
 
 # Origine temporelle (NULL = lecture auto dans l'en-tete Serafin)
 t0_override <- NULL
@@ -336,6 +343,7 @@ executer_etape_dashboard <- function() {
     t0_override         = t0_override,
     titre_evt           = titre_evt,
     fps_defaut          = as.integer(fps_defaut),
+    standalone_html     = isTRUE(standalone_html),
     max_frames          = if (is.null(max_frames)) NULL else as.integer(max_frames),
     n_workers           = if (is.null(n_workers)) NULL else as.integer(n_workers),
     templates           = templates_resolved,

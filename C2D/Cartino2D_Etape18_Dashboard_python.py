@@ -19,6 +19,7 @@ if SCRIPT_DIR not in sys.path:
 
 from Cartino2D_Etape17_Video_python import (
     apply_etape8_antihole,
+    build_meteo_france_style,
     build_oh_mask,
     build_zone_mask,
     compute_barycentric_weights,
@@ -147,7 +148,69 @@ def build_mercator_grid_lookup(
     tri_idx = tri.get_trifinder()(x_src, y_src)
     in_zone = build_zone_mask(polygons, x_src, y_src)
     valid_mask = (tri_idx >= 0) & in_zone
-    return tri_idx, valid_mask, in_zone, x_src[valid_mask], y_src[valid_mask], bounds_wgs84, dx_ground
+    return (
+        tri_idx, valid_mask, in_zone, x_src[valid_mask], y_src[valid_mask],
+        bounds_wgs84, dx_ground, x_src, y_src
+    )
+
+
+def apply_etape8_antihole_hsf(hsf_vals, depth_vals, z_clean, hole_mask, fs_vals=None, bottom_vals=None):
+    """Attenuate or zero culvert flowrate (HSF) on OH pixels proportionally to cleaned Etape 8 water depth."""
+    if z_clean is None or hole_mask is None or not np.any(hole_mask):
+        return hsf_vals
+    d_ref = depth_vals
+    if d_ref is None and fs_vals is not None and bottom_vals is not None:
+        d_ref = np.maximum(0.0, fs_vals - bottom_vals)
+    if d_ref is None:
+        return hsf_vals
+    h_clean = apply_etape8_antihole(d_ref, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bottom_vals)
+    out = hsf_vals.copy()
+    m = hole_mask & np.isfinite(d_ref) & np.isfinite(h_clean)
+    ratio = np.where(d_ref[m] > 1e-6, np.clip(h_clean[m] / np.maximum(d_ref[m], 1e-6), 0.0, 1.0), 0.0)
+    out[m] = out[m] * ratio
+    return out
+
+
+def build_mf_palette(mode):
+    """Build 256-entry RGB palette and legend for Meteo-France runoff/rainfall layers."""
+    mf = build_meteo_france_style(mode)
+    bounds = np.asarray(mf["bounds"], dtype=np.float64)
+    finite_colors = list(mf["cmap"].colors)
+    over_color = mf["cmap"].get_over()
+
+    def _to_rgb_bytes(c):
+        import matplotlib.colors as mcolors
+        rgba = mcolors.to_rgba(c)
+        return [int(round(max(0.0, min(1.0, v)) * 255)) for v in rgba[:3]]
+
+    palette = [0, 0, 0] * 256
+    for idx, col in enumerate(finite_colors, start=1):
+        if idx >= 255:
+            break
+        palette[idx * 3 : idx * 3 + 3] = _to_rgb_bytes(col)
+    over_idx = min(255, len(finite_colors) + 1)
+    palette[over_idx * 3 : over_idx * 3 + 3] = _to_rgb_bytes(over_color)
+
+    legend_items = []
+    for i in range(len(finite_colors)):
+        rgb = _to_rgb_bytes(finite_colors[i])
+        legend_items.append({
+            "color": f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}",
+            "label": f"{bounds[i]:g} - {bounds[i + 1]:g}",
+        })
+    over_rgb = _to_rgb_bytes(over_color)
+    legend_items.append({
+        "color": f"#{over_rgb[0]:02x}{over_rgb[1]:02x}{over_rgb[2]:02x}",
+        "label": f"> {bounds[-1]:g}",
+    })
+
+    return {
+        "boundaries": bounds,
+        "min_visible": float(mf["min_visible"]),
+        "palette_768": palette,
+        "legend_title": mf["title"],
+        "legend": legend_items,
+    }
 
 
 def build_qml_palette(style_info):
@@ -385,6 +448,7 @@ def _export_chunk_worker(worker_args):
 
     res_file = cfg["res_file"]
     out_dir = cfg["out_dir"]
+    rain_data = load_spatial_rain_txt(cfg.get("pluie_file")) if meta["has_rain_data"] else None
     with np.load(cache_path) as zf:
         valid_mask = zf["valid_mask"]
         n0 = zf["n0"]
@@ -397,10 +461,17 @@ def _export_chunk_worker(worker_args):
         hole_mask = zf["hole_mask"] if meta["has_hole_mask"] else None
         oh_mask = zf["oh_mask"]
         base_oh_map = {k: zf[f"base_oh_{k}"] for k in meta["base_oh_keys"]}
+        ikle = zf["ikle"] if meta["has_subgrid"] else None
+        valid_sub = zf["valid_sub"] if meta["has_subgrid"] else None
+        valid_tris_sub = zf["valid_tris_sub"] if meta["has_subgrid"] else None
+        rain_cell_idx = zf["rain_cell_idx"] if meta["has_rain_cell"] else None
 
     grid_shape = tuple(valid_mask.shape)
+    inset_shape = tuple(valid_sub.shape) if valid_sub is not None else None
     free_surf_idx = meta["free_surf_idx"]
     bottom_idx = meta["bottom_idx"]
+    depth_idx = meta["depth_idx"]
+    runoff_idx = meta["runoff_idx"]
     needed_vars = meta["needed_vars"]
 
     tpl_specs = {}
@@ -412,22 +483,47 @@ def _export_chunk_worker(worker_args):
         os.makedirs(ov_dir, exist_ok=True)
         ds_low = (tpl_cfg.get("dataset") or "").lower()
         is_depth_tpl = "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower()
+        is_flow_tpl = "flowrate" in ds_low or "debit" in ds_low or "hsf" in tpl_name.lower()
         tpl_specs[tpl_name] = {
             "var_idx": meta["tpl_var_idx"][tpl_name],
             "boundaries": pal_info["boundaries"],
             "min_visible": pal_info["min_visible"],
             "palette_768": pal_info["palette_768"],
-            "apply_etape8": is_depth_tpl and (z_clean is not None) and (hole_mask is not None),
-            "apply_oh_fallback": is_depth_tpl and (z_clean is None) and (tpl_name in base_oh_map),
+            "is_depth": is_depth_tpl,
+            "is_flow": is_flow_tpl,
+            "apply_etape8": (is_depth_tpl or is_flow_tpl) and (z_clean is not None) and (hole_mask is not None),
+            "apply_oh_fallback": (is_depth_tpl or is_flow_tpl) and (z_clean is None) and (tpl_name in base_oh_map),
             "base_oh": base_oh_map.get(tpl_name),
             "ov_dir": ov_dir,
         }
+
+    rain_specs = {}
+    if runoff_idx is not None and valid_sub is not None:
+        for rkey, rmode in (("ACC_RUNOFF", "acc"), ("RUNOFF", "runoff_step")):
+            rpal = build_mf_palette(rmode)
+            rdir = os.path.join(out_dir, "overlays", rkey)
+            os.makedirs(rdir, exist_ok=True)
+            rain_specs[rkey] = {**rpal, "ov_dir": rdir}
+    if rain_data is not None and rain_cell_idx is not None and valid_sub is not None:
+        rpal = build_mf_palette("rain_inst")
+        rdir = os.path.join(out_dir, "overlays", "PLUIE_BRUTE")
+        os.makedirs(rdir, exist_ok=True)
+        rain_specs["PLUIE_BRUTE"] = {**rpal, "ov_dir": rdir}
 
     t0_dt = datetime.fromisoformat(meta["t0_iso"])
     frames_meta = []
     with open(res_file, "rb") as fh:
         header = read_serafin_header(fh)
         data_start, frame_bytes, _ = get_serafin_layout(fh, header)
+
+        prev_acc_vals = None
+        if runoff_idx is not None and start_idx > 0:
+            _, prev_vals = read_serafin_frame_at(
+                fh, data_start, frame_bytes, header, start_idx - 1, [runoff_idx]
+            )
+            if runoff_idx in prev_vals:
+                prev_acc_vals = prev_vals[runoff_idx] * 1000.0
+
         for frame_idx in range(start_idx, end_idx):
             idx = frame_idx + 1
             t_sec, vals_by_var = read_serafin_frame_at(
@@ -449,15 +545,22 @@ def _export_chunk_worker(worker_args):
 
             fs_node = vals_by_var.get(free_surf_idx) if free_surf_idx is not None else None
             bot_node = vals_by_var.get(bottom_idx) if bottom_idx is not None else None
+            d_node = vals_by_var.get(depth_idx) if depth_idx is not None else None
             fs_vals = interp_nodal(fs_node, n0, n1, n2, w0, w1, w2) if fs_node is not None else None
             bot_vals = interp_nodal(bot_node, n0, n1, n2, w0, w1, w2) if bot_node is not None else None
+            depth_vals = interp_nodal(d_node, n0, n1, n2, w0, w1, w2) if d_node is not None else None
 
             for tpl_name, spec in tpl_specs.items():
                 sampled = interp_nodal(vals_by_var[spec["var_idx"]], n0, n1, n2, w0, w1, w2)
                 if spec["apply_etape8"]:
-                    sampled = apply_etape8_antihole(
-                        sampled, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
-                    )
+                    if spec["is_depth"]:
+                        sampled = apply_etape8_antihole(
+                            sampled, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
+                        )
+                    elif spec["is_flow"]:
+                        sampled = apply_etape8_antihole_hsf(
+                            sampled, depth_vals, z_clean, hole_mask, fs_vals=fs_vals, bottom_vals=bot_vals
+                        )
                 elif spec["apply_oh_fallback"]:
                     sampled[oh_mask] = np.maximum(0.0, sampled[oh_mask] - spec["base_oh"])
 
@@ -466,6 +569,46 @@ def _export_chunk_worker(worker_args):
                 )
                 out_png = os.path.join(spec["ov_dir"], f"frame_{idx:05d}.png")
                 save_indexed_png(cls_u8, spec["palette_768"], out_png)
+
+            if "ACC_RUNOFF" in rain_specs and runoff_idx is not None:
+                acc_node = vals_by_var[runoff_idx] * 1000.0
+                step_node = (
+                    np.zeros_like(acc_node)
+                    if prev_acc_vals is None
+                    else np.maximum(0.0, acc_node - prev_acc_vals)
+                )
+                prev_acc_vals = acc_node.copy()
+
+                acc_elem = acc_node[ikle].mean(axis=1)[valid_tris_sub]
+                step_elem = step_node[ikle].mean(axis=1)[valid_tris_sub]
+
+                sp_acc = rain_specs["ACC_RUNOFF"]
+                u8_acc = classify_to_uint8(
+                    acc_elem, valid_sub, inset_shape, sp_acc["boundaries"], sp_acc["min_visible"]
+                )
+                save_indexed_png(
+                    u8_acc, sp_acc["palette_768"], os.path.join(sp_acc["ov_dir"], f"frame_{idx:05d}.png")
+                )
+
+                sp_step = rain_specs["RUNOFF"]
+                u8_step = classify_to_uint8(
+                    step_elem, valid_sub, inset_shape, sp_step["boundaries"], sp_step["min_visible"]
+                )
+                save_indexed_png(
+                    u8_step, sp_step["palette_768"], os.path.join(sp_step["ov_dir"], f"frame_{idx:05d}.png")
+                )
+
+            if "PLUIE_BRUTE" in rain_specs and rain_data is not None:
+                r_idx = int(np.searchsorted(rain_data["t_sec"], t_sec, side="left"))
+                r_idx = max(0, min(r_idx, rain_data["n_steps"] - 1))
+                r_valid = rain_data["int_mmh"][r_idx][rain_cell_idx][valid_sub]
+                sp_pl = rain_specs["PLUIE_BRUTE"]
+                u8_pl = classify_to_uint8(
+                    r_valid, valid_sub, inset_shape, sp_pl["boundaries"], sp_pl["min_visible"]
+                )
+                save_indexed_png(
+                    u8_pl, sp_pl["palette_768"], os.path.join(sp_pl["ov_dir"], f"frame_{idx:05d}.png")
+                )
 
             if idx % 20 == 0 or idx == end_idx:
                 print(f"[Python] Overlay {idx} ({dt_str})", flush=True)
@@ -620,6 +763,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <span id="opacityVal">85%</span>
     </div>
     <div class="tb-group">
+      <span class="tb-label">Pluie/Runoff :</span>
+      <select id="rainLayerSelect">
+        <option value="none" selected>Aucun</option>
+      </select>
+    </div>
+    <div class="tb-group">
       <span class="tb-label">Vitesse :</span>
       <select id="speedSelect">
         <option value="0.25">0.25x</option>
@@ -671,7 +820,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 <script>
 (function() {
   const D = window.DASHBOARD_DATA;
-  if (!D) { alert("dashboard_data.js introuvable"); return; }
+  if (!D) { alert("Donnees dashboard introuvables"); return; }
 
   document.getElementById("evtTitle").textContent = D.titre_evt || "Cartino2D Dashboard";
   if (D.logo_data_uri) {
@@ -682,14 +831,35 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   }
 
   const tplKeys = Object.keys(D.templates);
+  const rainKeys = Object.keys(D.rain_layers || {});
   const mapsWrap = document.getElementById("mapsWrap");
   const maps = {};
   const baseLayers = {};
   const ovActive = {};
   const ovStandby = {};
+  const rainActive = {};
+  const rainStandby = {};
   const markerPools = {};
   let currentOpacity = 0.85;
-  let syncingView = false;
+  let activeRainKey = "none";
+  let syncLock = false;
+
+  const rainSelect = document.getElementById("rainLayerSelect");
+  const RAIN_LABELS = {
+    ACC_RUNOFF: "ACC RUNOFF (mm)",
+    RUNOFF: "RUNOFF (mm/pas)",
+    PLUIE_BRUTE: "Pluie brute (mm/h)"
+  };
+  for (const rk of rainKeys) {
+    const opt = document.createElement("option");
+    opt.value = rk;
+    opt.textContent = RAIN_LABELS[rk] || (D.rain_layers[rk] && D.rain_layers[rk].title) || rk;
+    rainSelect.appendChild(opt);
+  }
+  if (!rainKeys.length) {
+    rainSelect.disabled = true;
+    rainSelect.title = "Variable ACC RUNOFF ou pluie_file non disponible dans ce .res";
+  }
 
   const TILE_URLS = {
     ign_ortho_bw: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
@@ -700,16 +870,26 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   const mapBounds = L.latLngBounds(D.bounds_wgs84[0], D.bounds_wgs84[1]);
 
-  function makeLegendHtml(tplInfo) {
+  function frameUrl(layerKey, frameIdx, fallbackDir) {
+    if (D.frames_b64 && D.frames_b64[layerKey]) {
+      return D.frames_b64[layerKey][frameIdx] || "";
+    }
+    const fr = D.frames[frameIdx];
+    return fallbackDir + "/frame_" + String(fr.idx).padStart(5, "0") + ".png";
+  }
+
+  function makeLegendHtml(tplInfo, includeTemporal) {
     let h = '<div class="leg-title">' + (tplInfo.title || "") + '</div>';
-    for (const item of tplInfo.legend) {
+    for (const item of (tplInfo.legend || [])) {
       h += '<div class="leg-row"><span class="leg-swatch" style="background:' + item.color + '"></span><span>' + item.label + '</span></div>';
     }
-    for (const tl of (D.temporal_layers || [])) {
-      if (tl.mode === "rouge_puis_vert") {
-        h += '<div class="leg-row"><span class="leg-dots"><span class="dot-r"></span><span class="dot-g"></span></span><span>' + tl.nom + '</span></div>';
-      } else {
-        h += '<div class="leg-row"><span class="leg-dots"><span class="dot-r"></span></span><span>' + tl.nom + '</span></div>';
+    if (includeTemporal) {
+      for (const tl of (D.temporal_layers || [])) {
+        if (tl.mode === "rouge_puis_vert") {
+          h += '<div class="leg-row"><span class="leg-dots"><span class="dot-r"></span><span class="dot-g"></span></span><span>' + tl.nom + '</span></div>';
+        } else {
+          h += '<div class="leg-row"><span class="leg-dots"><span class="dot-r"></span></span><span>' + tl.nom + '</span></div>';
+        }
       }
     }
     return h;
@@ -721,17 +901,42 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     return L.tileLayer(url, { maxZoom: 20, attribution: key.startsWith("ign") ? "IGN" : "OSM" });
   }
 
+  function syncFrom(srcKey) {
+    if (syncLock || !maps[srcKey]) return;
+    syncLock = true;
+    try {
+      const c = maps[srcKey].getCenter();
+      const z = maps[srcKey].getZoom();
+      for (const other of tplKeys) {
+        if (other !== srcKey && maps[other]) {
+          maps[other].setView(c, z, { animate: false, noMoveStart: true });
+        }
+      }
+    } finally {
+      syncLock = false;
+    }
+  }
+
   tplKeys.forEach((k) => {
     const pane = document.createElement("div");
     pane.className = "map-pane basemap-bw";
     pane.id = "pane_" + k;
     pane.innerHTML = '<div id="map_' + k + '" style="width:100%;height:100%;"></div>' +
       '<div class="map-badge">' + k + '</div>' +
-      '<div class="map-legend">' + makeLegendHtml(D.templates[k]) + '</div>';
+      '<div class="map-legend" id="rainLegend_' + k + '" style="display:none;left:10px;right:auto;bottom:36px;"></div>' +
+      '<div class="map-legend">' + makeLegendHtml(D.templates[k], true) + '</div>';
     mapsWrap.appendChild(pane);
 
-    const m = L.map("map_" + k, { zoomControl: true, preferCanvas: true });
-    m.fitBounds(mapBounds);
+    const m = L.map("map_" + k, {
+      zoomControl: true,
+      preferCanvas: true,
+      zoomAnimation: false,
+      fadeAnimation: false,
+      zoomSnap: 0.5
+    });
+    m.createPane("rainPane");
+    m.getPane("rainPane").style.zIndex = 350;
+
     const bl = makeTileLayer("ign_ortho_bw");
     if (bl) bl.addTo(m);
     baseLayers[k] = bl;
@@ -741,12 +946,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     L.control.scale({ imperial: false, metric: true }).addTo(m);
 
-    const f0 = D.frames[0];
-    const url0 = D.templates[k].dir + "/frame_" + String(f0.idx).padStart(5, "0") + ".png";
-    const ov1 = L.imageOverlay(url0, mapBounds, { opacity: currentOpacity, className: "crisp-overlay" }).addTo(m);
-    const ov2 = L.imageOverlay(url0, mapBounds, { opacity: 0, className: "crisp-overlay" }).addTo(m);
-    ovActive[k] = ov1;
-    ovStandby[k] = ov2;
+    const url0 = frameUrl(k, 0, D.templates[k].dir);
+    rainActive[k] = L.imageOverlay("", mapBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
+    rainStandby[k] = L.imageOverlay("", mapBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
+    ovActive[k] = L.imageOverlay(url0, mapBounds, { opacity: currentOpacity, className: "crisp-overlay" }).addTo(m);
+    ovStandby[k] = L.imageOverlay(url0, mapBounds, { opacity: 0, className: "crisp-overlay" }).addTo(m);
 
     // Pre-create markers once for smooth timeline scrubbing
     const mPool = [];
@@ -767,20 +971,23 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     markerPools[k] = mPool;
 
-    m.on("move zoom", () => {
-      if (syncingView) return;
-      syncingView = true;
-      const c = m.getCenter();
-      const z = m.getZoom();
-      for (const other of tplKeys) {
-        if (other !== k && maps[other]) {
-          maps[other].setView(c, z, { animate: false });
-        }
-      }
-      syncingView = false;
-    });
+    m.on("move zoom moveend zoomend", () => syncFrom(k));
     maps[k] = m;
   });
+
+  syncLock = true;
+  try {
+    tplKeys.forEach((k) => maps[k].fitBounds(mapBounds, { animate: false }));
+    if (tplKeys.length > 1) {
+      const c0 = maps[tplKeys[0]].getCenter();
+      const z0 = maps[tplKeys[0]].getZoom();
+      for (let i = 1; i < tplKeys.length; i++) {
+        maps[tplKeys[i]].setView(c0, z0, { animate: false, noMoveStart: true });
+      }
+    }
+  } finally {
+    syncLock = false;
+  }
 
   // Populate side interventions list
   const intervListEl = document.getElementById("intervList");
@@ -799,8 +1006,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           if (df < bestDiff) { bestDiff = df; bestIdx = fi; }
         });
         setFrame(bestIdx);
-        for (const k of tplKeys) {
-          maps[k].setView([pt.lat, pt.lon], Math.max(maps[k].getZoom(), 16));
+        syncLock = true;
+        try {
+          const tz = Math.max(maps[tplKeys[0]].getZoom(), 16);
+          for (const k of tplKeys) {
+            maps[k].setView([pt.lat, pt.lon], tz, { animate: false, noMoveStart: true });
+          }
+        } finally {
+          syncLock = false;
         }
       };
       intervListEl.appendChild(div);
@@ -815,20 +1028,25 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   let speedMul = 1.0;
   const imgCache = new Map();
 
-  function frameUrl(tplKey, frameObj) {
-    return D.templates[tplKey].dir + "/frame_" + String(frameObj.idx).padStart(5, "0") + ".png";
-  }
-
   function preloadAround(idx) {
+    if (D.frames_b64) return;
     for (let d = 0; d <= 5; d++) {
       const fi = idx + d;
       if (fi >= D.frames.length) break;
       for (const k of tplKeys) {
-        const u = frameUrl(k, D.frames[fi]);
+        const u = frameUrl(k, fi, D.templates[k].dir);
         if (!imgCache.has(u)) {
           const im = new Image();
           im.src = u;
           imgCache.set(u, im);
+        }
+      }
+      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
+        const ur = frameUrl(activeRainKey, fi, D.rain_layers[activeRainKey].dir);
+        if (!imgCache.has(ur)) {
+          const imr = new Image();
+          imr.src = ur;
+          imgCache.set(ur, imr);
         }
       }
     }
@@ -949,7 +1167,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById("hourCounter").textContent = "t = " + fr.t_h.toFixed(2) + " h";
 
     for (const k of tplKeys) {
-      const url = frameUrl(k, fr);
+      const url = frameUrl(k, curFrame, D.templates[k].dir);
       const act = ovActive[k];
       const stby = ovStandby[k];
       if (stby) {
@@ -960,6 +1178,22 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         ovStandby[k] = act;
       } else if (act) {
         act.setUrl(url);
+      }
+
+      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
+        const rUrl = frameUrl(activeRainKey, curFrame, D.rain_layers[activeRainKey].dir);
+        const rAct = rainActive[k];
+        const rStby = rainStandby[k];
+        if (rStby) {
+          rStby.setUrl(rUrl);
+          rStby.setOpacity(0.62);
+          if (rAct) rAct.setOpacity(0);
+          rainActive[k] = rStby;
+          rainStandby[k] = rAct;
+        }
+      } else {
+        if (rainActive[k]) rainActive[k].setOpacity(0);
+        if (rainStandby[k]) rainStandby[k].setOpacity(0);
       }
     }
     updateTemporalMarkers(fr.t_sec);
@@ -1018,6 +1252,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
   };
 
+  rainSelect.onchange = (e) => {
+    activeRainKey = e.target.value;
+    for (const k of tplKeys) {
+      const legEl = document.getElementById("rainLegend_" + k);
+      if (!legEl) continue;
+      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
+        legEl.innerHTML = makeLegendHtml(D.rain_layers[activeRainKey], false);
+        legEl.style.display = "block";
+      } else {
+        legEl.style.display = "none";
+      }
+    }
+    setFrame(curFrame);
+  };
+
   document.querySelectorAll("[data-view]").forEach((btn) => {
     btn.onclick = () => {
       document.querySelectorAll("[data-view]").forEach((b) => b.classList.remove("active"));
@@ -1028,12 +1277,27 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         if (v === "both" || v === k) pane.classList.remove("hidden");
         else pane.classList.add("hidden");
       });
-      setTimeout(() => tplKeys.forEach((k) => maps[k].invalidateSize()), 60);
+      setTimeout(() => {
+        syncLock = true;
+        try {
+          tplKeys.forEach((k) => maps[k].invalidateSize());
+        } finally {
+          syncLock = false;
+        }
+        const visKey = (v === "both" ? tplKeys[0] : v);
+        syncFrom(visKey);
+      }, 60);
     };
   });
 
   document.getElementById("btnFitZoom").onclick = () => {
-    tplKeys.forEach((k) => maps[k].fitBounds(mapBounds));
+    syncLock = true;
+    try {
+      tplKeys.forEach((k) => maps[k].fitBounds(mapBounds, { animate: false }));
+    } finally {
+      syncLock = false;
+    }
+    syncFrom(tplKeys[0]);
   };
 
   const drawer = document.getElementById("intervDrawer");
@@ -1075,11 +1339,26 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 """
 
 
+def _encode_layer_frames_b64(out_dir, layer_rel_dir, frames_meta):
+    """Read PNG overlays of a layer and encode each as a data URI for standalone HTML."""
+    uris = []
+    for fr in frames_meta:
+        idx = int(fr["idx"])
+        png_path = os.path.join(out_dir, layer_rel_dir, f"frame_{idx:05d}.png")
+        if os.path.exists(png_path):
+            with open(png_path, "rb") as fh:
+                uris.append("data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii"))
+        else:
+            uris.append("")
+    return uris
+
+
 def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
-    frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None
+    frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
+    standalone_html=True, rain_layers_meta=None
 ):
-    """Write out_dir/dashboard_data.js and out_dir/dashboard.html."""
+    """Write standalone dashboard.html (embedded data + base64 overlays) or linked files."""
     os.makedirs(out_dir, exist_ok=True)
     logo_data_uri = None
     if logo_file and os.path.exists(logo_file):
@@ -1096,20 +1375,39 @@ def write_dashboard_files(
         "valid_zone_rings": _polygons_to_wgs84_coords(polygons, crs_epsg),
         "frames": frames_meta,
         "templates": templates_meta,
+        "rain_layers": rain_layers_meta or {},
         "temporal_layers": temporal_layers,
         "hyeto": hyeto_dict,
         "logo_data_uri": logo_data_uri,
     }
+
+    if standalone_html:
+        frames_b64 = {}
+        for k, t_info in templates_meta.items():
+            frames_b64[k] = _encode_layer_frames_b64(out_dir, t_info["dir"], frames_meta)
+        for rk, r_info in (rain_layers_meta or {}).items():
+            frames_b64[rk] = _encode_layer_frames_b64(out_dir, r_info["dir"], frames_meta)
+        payload["frames_b64"] = frames_b64
+
+    first_line = payload["titre_evt"].splitlines()[0] if payload["titre_evt"] else "Cartino2D Dashboard"
+    html_text = DASHBOARD_HTML_TEMPLATE.replace("__PAGE_TITLE__", html.escape(first_line))
+    html_path = os.path.join(out_dir, "dashboard.html")
+
+    if standalone_html:
+        raw_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+        html_text = html_text.replace(
+            '<script src="dashboard_data.js"></script>',
+            f"<script>window.DASHBOARD_DATA = {raw_json};</script>",
+        )
+        with open(html_path, "w", encoding="utf-8") as fh:
+            fh.write(html_text)
+        return html_path, None
 
     data_js_path = os.path.join(out_dir, "dashboard_data.js")
     with open(data_js_path, "w", encoding="utf-8") as fh:
         fh.write("window.DASHBOARD_DATA = ")
         json.dump(payload, fh, ensure_ascii=False)
         fh.write(";\n")
-
-    first_line = payload["titre_evt"].splitlines()[0] if payload["titre_evt"] else "Cartino2D Dashboard"
-    html_text = DASHBOARD_HTML_TEMPLATE.replace("__PAGE_TITLE__", html.escape(first_line))
-    html_path = os.path.join(out_dir, "dashboard.html")
     with open(html_path, "w", encoding="utf-8") as fh:
         fh.write(html_text)
     return html_path, data_js_path
@@ -1166,6 +1464,8 @@ def main():
             yy_valid,
             bounds_wgs84,
             dx_ground,
+            x_src,
+            y_src,
         ) = build_mercator_grid_lookup(
             tri, bounds_src, crs_epsg, polygons=polygons, res_m=target_res_m
         )
@@ -1185,14 +1485,17 @@ def main():
         clean_bottom_path = cfg.get("bottom_clean_file") or cfg.get("mnt_nat_file")
         free_surf_idx = try_match_variable_index(header["var_names"], ["FREE SURFACE", "SURFACE LIBRE"])
         bottom_idx = try_match_variable_index(header["var_names"], ["BOTTOM", "FOND"])
+        depth_idx = try_match_variable_index(
+            header["var_names"], ["WATER DEPTH", "HAUTEUR D'EAU", "HAUTEUR EAU"]
+        )
         z_clean = None
         if clean_bottom_path and (free_surf_idx is not None or bottom_idx is not None):
             z_clean = sample_raster_at_points(clean_bottom_path, xx_valid, yy_valid)
 
         tpl_var_idx = {}
         needed_vars = []
-        if z_clean is not None:
-            for vi in (free_surf_idx, bottom_idx):
+        if z_clean is not None or np.any(oh_mask):
+            for vi in (free_surf_idx, bottom_idx, depth_idx):
                 if vi is not None and vi not in needed_vars:
                     needed_vars.append(vi)
 
@@ -1217,12 +1520,34 @@ def main():
             if bottom_idx is not None and bottom_idx in f0_vals:
                 bot0 = interp_nodal(f0_vals[bottom_idx], n0, n1, n2, w0, w1, w2)
                 hole_mask |= np.isfinite(z_clean) & ((z_clean - bot0) > 2.0)
+            n_oh_corr = int(np.sum(hole_mask & np.isfinite(z_clean)))
+            print(
+                f"[Python] Anti-trous Etape 8 OH actif (HWH + HSF) : {n_oh_corr} pixels corriges",
+                flush=True,
+            )
+        else:
+            missing_oh = []
+            if not clean_bottom_path:
+                missing_oh.append("bottom_clean/MNT")
+            if free_surf_idx is None and bottom_idx is None:
+                missing_oh.append("FREE SURFACE/BOTTOM dans .res")
+            print(
+                f"[Python] Anti-trous Etape 8 OH inactif (manque {', '.join(missing_oh) or 'variables'})",
+                flush=True,
+            )
 
         base_oh_arrays = {}
         if z_clean is None and np.any(oh_mask):
             for tpl_name, v_idx in tpl_var_idx.items():
                 ds_low = (cfg["templates"][tpl_name].get("dataset") or "").lower()
-                if "depth" in ds_low or "hauteur" in ds_low or "hwh" in tpl_name.lower():
+                if (
+                    "depth" in ds_low
+                    or "hauteur" in ds_low
+                    or "hwh" in tpl_name.lower()
+                    or "flowrate" in ds_low
+                    or "debit" in ds_low
+                    or "hsf" in tpl_name.lower()
+                ):
                     s0 = interp_nodal(f0_vals[v_idx], n0, n1, n2, w0, w1, w2)
                     base_oh_arrays[f"base_oh_{tpl_name}"] = s0[oh_mask].copy()
 
@@ -1230,8 +1555,40 @@ def main():
         if cfg.get("show_runoff_inset", False):
             try:
                 runoff_idx = match_variable_index(header["var_names"], cfg.get("runoff_var", "ACC RUNOFF"))
+                if runoff_idx not in needed_vars:
+                    needed_vars.append(runoff_idx)
             except KeyError:
                 runoff_idx = None
+
+        rain_layers_meta = {}
+        valid_sub = None
+        valid_tris_sub = None
+        rain_cell_idx = None
+        if runoff_idx is not None or rain_data is not None:
+            sub_step = max(1, grid_ny // 260)
+            tri_sub = _tri_idx[::sub_step, ::sub_step]
+            valid_sub = valid_mask[::sub_step, ::sub_step]
+            valid_tris_sub = tri_sub[valid_sub]
+            if runoff_idx is not None:
+                for rkey, rmode in (("ACC_RUNOFF", "acc"), ("RUNOFF", "runoff_step")):
+                    rpal = build_mf_palette(rmode)
+                    rain_layers_meta[rkey] = {
+                        "title": rpal["legend_title"],
+                        "dir": f"overlays/{rkey}",
+                        "legend": rpal["legend"],
+                    }
+            if rain_data is not None:
+                x_sub = x_src[::sub_step, ::sub_step]
+                y_sub = y_src[::sub_step, ::sub_step]
+                dx_r = x_sub[..., None] - rain_data["coords"][None, None, :, 0]
+                dy_r = y_sub[..., None] - rain_data["coords"][None, None, :, 1]
+                rain_cell_idx = np.argmin(dx_r * dx_r + dy_r * dy_r, axis=2)
+                rpal = build_mf_palette("rain_inst")
+                rain_layers_meta["PLUIE_BRUTE"] = {
+                    "title": rpal["legend_title"],
+                    "dir": "overlays/PLUIE_BRUTE",
+                    "legend": rpal["legend"],
+                }
 
         hyeto_dict = None
         net_t_h, net_int, net_cum = [], [], []
@@ -1281,6 +1638,12 @@ def main():
         save_kwargs["z_clean"] = z_clean
     if hole_mask is not None:
         save_kwargs["hole_mask"] = hole_mask
+    if valid_sub is not None:
+        save_kwargs["ikle"] = ikle
+        save_kwargs["valid_sub"] = valid_sub
+        save_kwargs["valid_tris_sub"] = valid_tris_sub
+    if rain_cell_idx is not None:
+        save_kwargs["rain_cell_idx"] = rain_cell_idx
     save_kwargs.update(base_oh_arrays)
     np.savez(cache_path, **save_kwargs)
 
@@ -1288,10 +1651,15 @@ def main():
         "t0_iso": t0_dt.isoformat(),
         "free_surf_idx": free_surf_idx,
         "bottom_idx": bottom_idx,
+        "depth_idx": depth_idx,
+        "runoff_idx": runoff_idx,
         "needed_vars": needed_vars,
         "tpl_var_idx": tpl_var_idx,
         "has_z_clean": z_clean is not None,
         "has_hole_mask": hole_mask is not None,
+        "has_subgrid": valid_sub is not None,
+        "has_rain_cell": rain_cell_idx is not None,
+        "has_rain_data": rain_data is not None,
         "base_oh_keys": [k.replace("base_oh_", "") for k in base_oh_arrays.keys()],
     }
 
@@ -1338,6 +1706,8 @@ def main():
         temporal_layers=temporal_layers,
         hyeto_dict=hyeto_dict,
         logo_file=cfg.get("logo_file"),
+        standalone_html=bool(cfg.get("standalone_html", True)),
+        rain_layers_meta=rain_layers_meta,
     )
     print(f"[Python] Dashboard genere : {html_path} ({len(frames_meta)} pas)", flush=True)
 
