@@ -323,6 +323,19 @@ run_pyqgis_render <- function(qgis_runner, py_script, cfg_path) {
 }
 
 run_ffmpeg_video <- function(ffmpeg_bin, out_dir_path, template_names, fps_val, mode) {
+  combined_dir <- file.path(out_dir_path, "frames_combined")
+  if (identical(mode, "hstack") && dir.exists(combined_dir) &&
+      length(list.files(combined_dir, pattern = "^frame_\\d+\\.png$")) > 0L) {
+    final_mp4      <- file.path(out_dir_path, "video_finale_hstack.mp4")
+    frames_pattern <- file.path(combined_dir, "frame_%05d.png")
+    cmd <- sprintf(
+      '"%s" -y -framerate %d -i "%s" -c:v libx264 -pix_fmt yuv420p -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" "%s"',
+      ffmpeg_bin, as.integer(fps_val), frames_pattern, final_mp4
+    )
+    run_system_checked(cmd, "Encodage video finale combinee")
+    return(c(finale = final_mp4))
+  }
+
   mp4_files <- character(length(template_names))
   names(mp4_files) <- template_names
 
@@ -415,19 +428,26 @@ detect_nearby_pattern <- function(user_file = NULL, res_path = NULL, patterns = 
   NULL
 }
 
-compute_template_target_px <- function(format_val, fusion_val, n_tpl) {
+compute_final_target_px <- function(format_val) {
   if (is.null(format_val) || identical(format_val, "auto")) {
     return(list(w = NULL, h = NULL))
   }
   if (identical(format_val, "ppt_16_9")) {
-    final_w <- 1920L
-    final_h <- 1080L
-  } else if (identical(format_val, "ppt_4_3")) {
-    final_w <- 1440L
-    final_h <- 1080L
-  } else {
-    stop("format_video inconnu : ", format_val, " (attendu: 'ppt_16_9', 'ppt_4_3', 'auto')")
+    return(list(w = 1920L, h = 1080L))
   }
+  if (identical(format_val, "ppt_4_3")) {
+    return(list(w = 1440L, h = 1080L))
+  }
+  stop("format_video inconnu : ", format_val, " (attendu: 'ppt_16_9', 'ppt_4_3', 'auto')")
+}
+
+compute_template_target_px <- function(format_val, fusion_val, n_tpl) {
+  final_px <- compute_final_target_px(format_val)
+  if (is.null(final_px$w)) {
+    return(list(w = NULL, h = NULL))
+  }
+  final_w <- final_px$w
+  final_h <- final_px$h
 
   make_even <- function(v) as.integer(floor(v / 2) * 2L)
   if (n_tpl >= 2L && identical(fusion_val, "hstack")) {
@@ -498,11 +518,13 @@ executer_etape_video <- function() {
     )
   }
 
+  final_px  <- compute_final_target_px(format_video)
   target_px <- compute_template_target_px(format_video, fusion_mode, length(templates_resolved))
 
   cfg <- list(
     res_file            = normalizePath(res_to_render, winslash = "/"),
     out_dir             = normalizePath(out_dir, winslash = "/"),
+    fusion_mode         = fusion_mode,
     valid_zone_file     = zone_path,
     ouv_hydrau_file     = oh_path,
     ouv_hydrau_buf_m    = as.numeric(ouv_hydrau_buf_m),
@@ -522,6 +544,8 @@ executer_etape_video <- function() {
     dpi                 = as.integer(dpi),
     target_w_px         = target_px$w,
     target_h_px         = target_px$h,
+    final_w_px          = final_px$w,
+    final_h_px          = final_px$h,
     max_frames          = if (is.null(max_frames)) NULL else as.integer(max_frames),
     n_workers           = if (is.null(n_workers)) NULL else as.integer(n_workers),
     templates           = templates_resolved,
