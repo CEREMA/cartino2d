@@ -1087,36 +1087,62 @@ def draw_scale_bar(ax, xmin, xmax, ymin, ymax):
     )
 
 
+def _parse_float_tokens(line):
+    """Split a line on whitespace, commas, or semicolons into floats."""
+    return [float(tok) for tok in line.replace(",", " ").replace(";", " ").split()]
+
+
 def load_spatial_rain_txt(path):
-    """Parse Cartino2D '#Pluie spatialisee' .txt file into coords and intensity series."""
+    """Parse Cartino2D spatial (#Pluie spatialisee) or uniform (t rr) rainfall .txt."""
     if not path:
         return None
     if not os.path.exists(path):
-        raise FileNotFoundError(f"Fichier pluie spatialisee introuvable : {path}")
+        raise FileNotFoundError(f"Fichier pluie introuvable : {path}")
 
     with open(path, "r", encoding="utf-8", errors="ignore") as fh:
         lines = [ln.strip() for ln in fh if ln.strip() and not ln.strip().startswith("#")]
 
-    if len(lines) < 3:
+    if len(lines) < 2:
         raise ValueError(f"Fichier pluie trop court : {path}")
 
-    parts0 = [p.strip() for p in lines[0].split(",")]
-    n_pts = int(parts0[0])
-    n_steps = int(parts0[1])
+    is_spatial = False
+    n_pts = 1
+    coords_arr = None
+    if "," in lines[0]:
+        parts0 = [p.strip() for p in lines[0].split(",") if p.strip()]
+        if len(parts0) == 2:
+            try:
+                cand_pts = int(parts0[0])
+                cand_steps = int(parts0[1])
+                if cand_pts >= 1 and cand_steps >= 1 and len(lines) > 1 + cand_pts:
+                    is_spatial = True
+                    n_pts = cand_pts
+            except ValueError:
+                is_spatial = False
 
-    coords = []
-    for i in range(1, 1 + n_pts):
-        x_str, y_str = lines[i].split(",")[:2]
-        coords.append((float(x_str), float(y_str)))
-    coords_arr = np.asarray(coords, dtype=np.float64)
+    if is_spatial:
+        coords = []
+        for i in range(1, 1 + n_pts):
+            x_str, y_str = lines[i].split(",")[:2]
+            coords.append((float(x_str), float(y_str)))
+        coords_arr = np.asarray(coords, dtype=np.float64)
+        data_lines = lines[1 + n_pts :]
+    else:
+        data_lines = lines
 
     t_list = []
     rr_rows = []
-    for ln in lines[1 + n_pts :]:
-        vals = [float(v.strip()) for v in ln.split(",") if v.strip()]
+    for ln in data_lines:
+        try:
+            vals = _parse_float_tokens(ln)
+        except ValueError:
+            continue
         if len(vals) >= 1 + n_pts:
             t_list.append(vals[0])
             rr_rows.append(vals[1 : 1 + n_pts])
+
+    if not t_list:
+        raise ValueError(f"Aucune donnee de pluie lisible dans : {path}")
 
     t_sec = np.asarray(t_list, dtype=np.float64)
     rr_mm = np.asarray(rr_rows, dtype=np.float64)
@@ -1128,6 +1154,7 @@ def load_spatial_rain_txt(path):
     cum_raw_mm = np.cumsum(mean_raw_mm)
     int_mmh = rr_mm * (3600.0 / dt_rain_sec)
     return {
+        "is_spatial": is_spatial,
         "n_pts": n_pts,
         "n_steps": len(t_sec),
         "coords": coords_arr,
@@ -1142,6 +1169,8 @@ def load_spatial_rain_txt(path):
 
 def build_rain_cell_lookup(rain_coords, bounds, inset_shape):
     """Precompute nearest rainfall grid point index for each inset pixel."""
+    if rain_coords is None:
+        return np.zeros(inset_shape, dtype=np.int64)
     xmin, xmax, ymin, ymax = bounds
     ny, nx = inset_shape
     xs = np.linspace(xmin, xmax, nx)

@@ -118,16 +118,47 @@ telemac_env_bat <- NULL  # Ex: "C:/TELEMAC/v8p4/configs/pysource.bat"
 # FONCTIONS UTILITAIRES
 # ------------------------------------------------------------------------------
 
-get_script_dir <- function() {
+detect_current_script_dir <- function() {
   cmd_args <- commandArgs(trailingOnly = FALSE)
   file_arg <- grep("^--file=", cmd_args, value = TRUE)
   if (length(file_arg) > 0L) {
     return(dirname(normalizePath(sub("^--file=", "", file_arg[1L]), winslash = "/")))
   }
+  for (i in rev(seq_len(sys.nframe()))) {
+    f_env <- sys.frame(i)
+    if (!is.null(f_env$ofile) && nzchar(f_env$ofile)) {
+      return(dirname(normalizePath(f_env$ofile, winslash = "/")))
+    }
+  }
+  if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable()) {
+    doc_path <- tryCatch(rstudioapi::getSourceEditorContext()$path, error = function(e) "")
+    if (nzchar(doc_path) && file.exists(file.path(dirname(doc_path), "Cartino2D_Etape17_Video_python.py"))) {
+      return(dirname(normalizePath(doc_path, winslash = "/")))
+    }
+  }
+  if (exists("chem_routine", inherits = TRUE)) {
+    cand <- file.path(get("chem_routine", inherits = TRUE), "C2D")
+    if (file.exists(file.path(cand, "Cartino2D_Etape17_Video_python.py"))) {
+      return(normalizePath(cand, winslash = "/"))
+    }
+  }
   if (file.exists("C2D/Cartino2D_Etape17_Video_python.py")) {
     return(normalizePath("C2D", winslash = "/"))
   }
+  if (file.exists("Cartino2D_Etape17_Video_python.py")) {
+    return(normalizePath(".", winslash = "/"))
+  }
   normalizePath(".", winslash = "/")
+}
+
+.c2d_video_script_dir <- detect_current_script_dir()
+
+get_script_dir <- function() {
+  if (exists(".c2d_video_script_dir", inherits = TRUE) &&
+      file.exists(file.path(.c2d_video_script_dir, "Cartino2D_Etape17_Video_python.py"))) {
+    return(.c2d_video_script_dir)
+  }
+  detect_current_script_dir()
 }
 
 resolve_resource_path <- function(p, script_dir) {
