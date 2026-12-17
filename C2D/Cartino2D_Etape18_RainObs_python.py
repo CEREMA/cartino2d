@@ -302,7 +302,7 @@ def _mercator_grid_and_wgs84(mx_min, mx_max, my_min, my_max, dst_crs, max_dim=70
     return sx, sy, bounds_wgs84
 
 
-def _sample_raster_band_to_grid(ds, band_idx, sx, sy):
+def _sample_raster_band_to_grid(ds, band_idx, sx, sy, cached_rc=None):
     """Echantillonner au plus proche voisin une bande rasterio aux coordonnees (sx, sy)."""
     arr = ds.read(band_idx).astype(np.float64)
     nodata = ds.nodata
@@ -310,10 +310,16 @@ def _sample_raster_band_to_grid(ds, band_idx, sx, sy):
         arr[arr == float(nodata)] = np.nan
     arr[arr < -1e10] = np.nan
 
-    rows, cols = rasterio.transform.rowcol(ds.transform, sx.ravel(), sy.ravel())
-    rows = np.asarray(rows, dtype=np.int64).reshape(sx.shape)
-    cols = np.asarray(cols, dtype=np.int64).reshape(sx.shape)
-    valid = (rows >= 0) & (rows < ds.height) & (cols >= 0) & (cols < ds.width)
+    sig = (ds.transform, ds.height, ds.width)
+    if cached_rc is not None and cached_rc[0] == sig:
+        _, rows, cols, valid = cached_rc
+    else:
+        rows, cols = rasterio.transform.rowcol(ds.transform, sx.ravel(), sy.ravel())
+        rows = np.asarray(rows, dtype=np.int64).reshape(sx.shape)
+        cols = np.asarray(cols, dtype=np.int64).reshape(sx.shape)
+        valid = (rows >= 0) & (rows < ds.height) & (cols >= 0) & (cols < ds.width)
+        if cached_rc is not None:
+            cached_rc[:] = [sig, rows, cols, valid]
 
     out = np.full(sx.shape, np.nan, dtype=np.float64)
     out[valid] = arr[rows[valid], cols[valid]]
@@ -338,11 +344,11 @@ def prepare_external_radar(
     t_end_utc_sec=None,
     out_dir=".",
     palette_mode="intensite_mmh",
-    max_dim=700,
+    max_dim=500,
     tz_name="UTC",
     step_sec_fallback=300,
 ):
-    """Preparer la couche radar etendue (GeoTIFF, dossier GeoTIFF ou .txt spatialise) en PNG indexes."""
+    """Preparer la couche radar etendue (dossier GeoTIFF/GRIB/ASC/GRD, GeoTIFF multi-bandes ou .txt) en PNG indexes."""
     if not radar_path or not os.path.exists(radar_path):
         return None
 
@@ -354,12 +360,17 @@ def prepare_external_radar(
 
     if os.path.isdir(radar_path):
         if rasterio is None:
-            raise ImportError("rasterio requis pour lire les GeoTIFFs radar")
-        tifs = sorted(glob.glob(os.path.join(radar_path, "*.tif")) + glob.glob(os.path.join(radar_path, "*.tiff")))
-        if not tifs:
+            raise ImportError("rasterio requis pour lire les rasters radar")
+        raster_exts = (".tif", ".tiff", ".grb", ".grib", ".grib2", ".asc", ".grd")
+        rasters = sorted(
+            os.path.join(radar_path, fn)
+            for fn in os.listdir(radar_path)
+            if fn.lower().endswith(raster_exts)
+        )
+        if not rasters:
             return None
         timed = []
-        for idx_f, fp in enumerate(tifs):
+        for idx_f, fp in enumerate(rasters):
             ts = _parse_filename_timestamp(fp, tz_name=tz_name)
             if ts is None and t0_utc_sec is not None:
                 ts = int(t0_utc_sec + idx_f * step_sec_fallback)
@@ -369,6 +380,13 @@ def prepare_external_radar(
         timed = _filter_frames_window(timed, t0_utc_sec, t_end_utc_sec)
         if not timed:
             return None
+
+        if len(timed) > 1:
+            diffs = np.diff([t for t, _ in timed])
+            pos_diffs = diffs[diffs > 0]
+            dt_step_s = float(np.median(pos_diffs)) if len(pos_diffs) else float(step_sec_fallback)
+        else:
+            dt_step_s = float(step_sec_fallback)
 
         with rasterio.open(timed[0][1]) as ds0:
             rcrs = _crs_to_pyproj(ds0.crs, crs_epsg)
@@ -382,10 +400,15 @@ def prepare_external_radar(
             sx, sy, bounds_wgs84 = _mercator_grid_and_wgs84(
                 mx_min, mx_max, my_min, my_max, rcrs, max_dim=max_dim
             )
+            unit_tag = str((ds0.tags(1) or {}).get("GRIB_UNIT") or "")
 
+        scale_factor = (3600.0 / dt_step_s) if (palette_mode == "intensite_mmh" and "kg/(m^2)" in unit_tag and dt_step_s > 0) else 1.0
+        cached_rc = [None, None, None, None]
         for fi, (ts, fp) in enumerate(timed):
             with rasterio.open(fp) as ds:
-                grid = _sample_raster_band_to_grid(ds, 1, sx, sy)
+                grid = _sample_raster_band_to_grid(ds, 1, sx, sy, cached_rc=cached_rc)
+                if scale_factor != 1.0:
+                    grid = grid * scale_factor
             fname = f"frame_{fi:05d}.png"
             save_indexed_rain_png(grid, pal_info, os.path.join(abs_dir, fname))
             frames_meta.append({

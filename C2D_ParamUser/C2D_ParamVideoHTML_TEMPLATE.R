@@ -101,7 +101,7 @@ VH_fps_defaut_html   <- 5L                 # Vitesse 1x par defaut dans le lecte
 VH_sous_dossier_html <- "Dashboards_HTML"  # Sous-dossier cree dans le repertoire du secteur
 
 # Radar externe & Pluviometres (Lot 2 Etape 18 - emprise elargie autour du BV)
-VH_radar_ext_path  <- NULL             # Dossier de GeoTIFF horodates, GeoTIFF multi-bandes, ou .txt ANTILOPE
+VH_radar_ext_path  <- NULL             # Dossier de rasters horodates (*.grb, *.tif, *.asc, *.grd), GeoTIFF multi-bandes, ou .txt ANTILOPE
 VH_radar_buffer_km <- 50               # Tampon (km) autour du BV pour suivre l'arrivee des cellules pluvieuses
 VH_radar_palette   <- "intensite_mmh"  # "intensite_mmh", "cumul_5min", ou "cumul_1h"
 VH_pluvios_sources <- list(
