@@ -1668,7 +1668,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       preferCanvas: true,
       zoomAnimation: false,
       fadeAnimation: false,
-      zoomSnap: 0.25,
+      zoomSnap: 0.05,
       zoomDelta: 0.5,
       wheelPxPerZoomLevel: 140,
       wheelDebounceTime: 60
@@ -1680,7 +1680,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       e.stopPropagation();
       const step = e.deltaY < 0 ? 0.1 : -0.1;
       const ll = m.mouseEventToLatLng(e);
-      m.setZoomAround(ll, m.getZoom() + step, { animate: false });
+      const nextZ = Math.round((m.getZoom() + step) * 10) / 10;
+      m.setZoomAround(ll, nextZ, { animate: false });
     }, { passive: false, capture: true });
     mapContainer.addEventListener("click", (e) => {
       if (!e.ctrlKey) return;
@@ -1689,7 +1690,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       e.preventDefault();
       e.stopPropagation();
       const isIn = zBtn.classList.contains("leaflet-control-zoom-in");
-      m.setZoom(m.getZoom() + (isIn ? 0.1 : -0.1), { animate: false });
+      const nextZ = Math.round((m.getZoom() + (isIn ? 0.1 : -0.1)) * 10) / 10;
+      m.setZoom(nextZ, { animate: false });
     }, true);
     m.createPane("rainPane");
     m.getPane("rainPane").style.zIndex = 350;
