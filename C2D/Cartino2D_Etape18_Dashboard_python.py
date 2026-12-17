@@ -4102,11 +4102,14 @@ def main():
                         "legend": rpal["legend"],
                     }
             if rain_data is not None:
-                x_sub = x_src[::sub_step, ::sub_step]
-                y_sub = y_src[::sub_step, ::sub_step]
-                dx_r = x_sub[..., None] - rain_data["coords"][None, None, :, 0]
-                dy_r = y_sub[..., None] - rain_data["coords"][None, None, :, 1]
-                rain_cell_idx = np.argmin(dx_r * dx_r + dy_r * dy_r, axis=2)
+                if rain_data.get("coords") is not None:
+                    x_sub = x_src[::sub_step, ::sub_step]
+                    y_sub = y_src[::sub_step, ::sub_step]
+                    dx_r = x_sub[..., None] - rain_data["coords"][None, None, :, 0]
+                    dy_r = y_sub[..., None] - rain_data["coords"][None, None, :, 1]
+                    rain_cell_idx = np.argmin(dx_r * dx_r + dy_r * dy_r, axis=2)
+                else:
+                    rain_cell_idx = np.zeros(valid_sub.shape, dtype=np.int32)
                 rpal = build_mf_palette("rain_inst")
                 rain_layers_meta["PLUIE_BRUTE"] = {
                     "title": rpal["legend_title"],
