@@ -335,7 +335,7 @@ c2d_vh_is_valid_python <- function(p) {
 c2d_vh_detect_python <- function(user_python = NULL) {
   if (!is.null(user_python) && nzchar(user_python)) {
     p <- c2d_vh_unquote(user_python)
-    if (file.exists(p)) return(normalizePath(p, winslash = "/"))
+    if (c2d_vh_is_valid_python(p)) return(normalizePath(p, winslash = "/"))
   }
   if (exists("Bug_python", envir = .GlobalEnv, inherits = FALSE)) {
     bp <- c2d_vh_unquote(get("Bug_python", envir = .GlobalEnv, inherits = FALSE))
@@ -360,6 +360,41 @@ c2d_vh_detect_python <- function(user_python = NULL) {
     if (c2d_vh_is_valid_python(found)) return(normalizePath(found, winslash = "/"))
   }
   stop("Python introuvable. Renseignez 'VH_python_exe' dans C2D_ParamVideoHTML.R.")
+}
+
+c2d_vh_can_use_telemac_bat <- function(user_python = NULL) {
+  (is.null(user_python) || !nzchar(c2d_vh_unquote(user_python))) &&
+    exists("run_telemac_py_bat", mode = "function") &&
+    exists("telemac_folder", envir = .GlobalEnv, inherits = FALSE) &&
+    nzchar(c2d_vh_unquote(get("telemac_folder", envir = .GlobalEnv, inherits = FALSE)))
+}
+
+c2d_vh_run_python_script <- function(py_script, args_vec, out_dir_path, user_python = NULL, env_bat = NULL, label = "Script Python", tag = "Cartino2D Video/HTML") {
+  if (!file.exists(py_script)) stop("Script Python introuvable : ", py_script)
+  py_script_n <- normalizePath(py_script, winslash = "/")
+  args_str <- paste(sprintf('"%s"', args_vec), collapse = " ")
+
+  if (c2d_vh_can_use_telemac_bat(user_python)) {
+    bat_name <- paste0("run_vh_", gsub("[^a-zA-Z0-9]+", "_", tolower(label)), ".bat")
+    bat_path <- file.path(out_dir_path, bat_name)
+    py_cmd <- sprintf('python "%s" %s', py_script_n, args_str)
+    message("[", tag, "] ", label, " (TELEMAC Python) : ", py_cmd)
+    status <- run_telemac_py_bat(bat_path, py_cmd)
+    if (!identical(as.integer(status), 0L)) {
+      stop("Echec (", label, "), code retour = ", status)
+    }
+    return(invisible(TRUE))
+  }
+
+  py_bin <- c2d_vh_detect_python(user_python)
+  if (!is.null(env_bat) && nzchar(env_bat)) {
+    env_bat_n <- normalizePath(env_bat, winslash = "/", mustWork = TRUE)
+    cmd <- sprintf('cmd /c "call "%s" && "%s" "%s" %s"', env_bat_n, py_bin, py_script_n, args_str)
+  } else {
+    cmd <- sprintf('"%s" "%s" %s', py_bin, py_script_n, args_str)
+  }
+  c2d_vh_run_system_checked(cmd, label, tag = tag)
+  invisible(TRUE)
 }
 
 c2d_vh_detect_telemac_env <- function(user_env_bat = NULL) {
@@ -504,7 +539,7 @@ c2d_vh_resolve_alter_vars <- function(res_in, vars) {
   matched
 }
 
-c2d_vh_run_alter <- function(res_in, out_dir_path, vars, telfile_cmd, env_bat = NULL, py_bin = NULL, tag = "Cartino2D Video/HTML") {
+c2d_vh_run_alter <- function(res_in, out_dir_path, vars, telfile_cmd, env_bat = NULL, py_bin = NULL, user_python = NULL, tag = "Cartino2D Video/HTML") {
   res_light <- file.path(out_dir_path, paste0(tools::file_path_sans_ext(basename(res_in)), "_light.res"))
   resolved_vars <- c2d_vh_resolve_alter_vars(res_in, vars)
   vars_arg  <- paste(resolved_vars, collapse = ",")
@@ -512,30 +547,40 @@ c2d_vh_run_alter <- function(res_in, out_dir_path, vars, telfile_cmd, env_bat = 
   res_out_n <- normalizePath(res_light, winslash = "/", mustWork = FALSE)
 
   is_py <- grepl("\\.py$", telfile_cmd, ignore.case = TRUE)
-  if (!is.null(env_bat) && nzchar(env_bat)) {
-    env_bat_n <- normalizePath(env_bat, winslash = "/", mustWork = TRUE)
-    telfile_call <- if (is_py && !is.null(py_bin)) {
-      sprintf('"%s" "%s"', py_bin, telfile_cmd)
-    } else if (is_py) {
-      sprintf('python "%s"', telfile_cmd)
-    } else {
-      sprintf('"%s"', telfile_cmd)
+  if (is_py && c2d_vh_can_use_telemac_bat(user_python)) {
+    bat_path <- file.path(out_dir_path, "run_vh_alter.bat")
+    py_cmd <- sprintf('python "%s" alter "%s" "%s" --vars "%s"', telfile_cmd, res_in_n, res_out_n, vars_arg)
+    message("[", tag, "] Allegement .res (alter, TELEMAC Python) : ", py_cmd)
+    status <- run_telemac_py_bat(bat_path, py_cmd)
+    if (!identical(as.integer(status), 0L)) {
+      stop("Echec (Allegement .res (alter)), code retour = ", status)
     }
-    cmd <- sprintf(
-      'cmd /c "call "%s" && %s alter "%s" "%s" --vars "%s""',
-      env_bat_n, telfile_call, res_in_n, res_out_n, vars_arg
-    )
   } else {
-    telfile_call <- if (is_py) {
-      py_exec <- if (!is.null(py_bin)) py_bin else c2d_vh_detect_python(NULL)
-      sprintf('"%s" "%s"', py_exec, telfile_cmd)
+    if (!is.null(env_bat) && nzchar(env_bat)) {
+      env_bat_n <- normalizePath(env_bat, winslash = "/", mustWork = TRUE)
+      telfile_call <- if (is_py && !is.null(py_bin)) {
+        sprintf('"%s" "%s"', py_bin, telfile_cmd)
+      } else if (is_py) {
+        sprintf('python "%s"', telfile_cmd)
+      } else {
+        sprintf('"%s"', telfile_cmd)
+      }
+      cmd <- sprintf(
+        'cmd /c "call "%s" && %s alter "%s" "%s" --vars "%s""',
+        env_bat_n, telfile_call, res_in_n, res_out_n, vars_arg
+      )
     } else {
-      shQuote(telfile_cmd)
+      telfile_call <- if (is_py) {
+        py_exec <- if (!is.null(py_bin)) py_bin else c2d_vh_detect_python(user_python)
+        sprintf('"%s" "%s"', py_exec, telfile_cmd)
+      } else {
+        shQuote(telfile_cmd)
+      }
+      cmd <- sprintf('%s alter "%s" "%s" --vars "%s"', telfile_call, res_in_n, res_out_n, vars_arg)
     }
-    cmd <- sprintf('%s alter "%s" "%s" --vars "%s"', telfile_call, res_in_n, res_out_n, vars_arg)
+    c2d_vh_run_system_checked(cmd, "Allegement .res (alter)", tag = tag)
   }
 
-  c2d_vh_run_system_checked(cmd, "Allegement .res (alter)", tag = tag)
   if (!file.exists(res_light)) {
     stop("Le fichier allege n'a pas ete cree : ", res_light)
   }

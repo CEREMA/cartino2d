@@ -184,7 +184,8 @@ Etape17_Video <- function(res_file, dsnlayerC = dirname(res_file), contour = NUL
   ffmpeg_bin   <- c2d_vh_detect_ffmpeg(params$VH_ffmpeg_exe)
   telfile_cmd  <- c2d_vh_detect_run_telfile(params$VH_run_telfile_cmd)
   env_bat      <- c2d_vh_detect_telemac_env(params$VH_telemac_env_bat)
-  py_bin <- if (identical(moteur_rendu, "python") || isTRUE(params$VH_do_alter_video)) {
+  py_bin <- if (!c2d_vh_can_use_telemac_bat(params$VH_python_exe) &&
+                (identical(moteur_rendu, "python") || isTRUE(params$VH_do_alter_video))) {
     tryCatch(c2d_vh_detect_python(params$VH_python_exe), error = function(e) NULL)
   } else {
     NULL
@@ -252,7 +253,7 @@ Etape17_Video <- function(res_file, dsnlayerC = dirname(res_file), contour = NUL
   if (isTRUE(params$VH_do_alter_video)) {
     res_to_render <- c2d_vh_run_alter(
       res_file, out_dir, params$VH_alter_vars_video, telfile_cmd,
-      env_bat = env_bat, py_bin = py_bin, tag = "Cartino2D Video"
+      env_bat = env_bat, py_bin = py_bin, user_python = params$VH_python_exe, tag = "Cartino2D Video"
     )
   }
 
@@ -304,9 +305,12 @@ Etape17_Video <- function(res_file, dsnlayerC = dirname(res_file), contour = NUL
   cfg_path <- c2d_vid_write_config(cfg, out_dir)
 
   if (identical(moteur_rendu, "python")) {
-    if (is.null(py_bin)) py_bin <- c2d_vh_detect_python(params$VH_python_exe)
     py_script <- file.path(c2d_dir, "Cartino2D_Etape17_Video_python.py")
-    c2d_vid_run_python_render(py_bin, py_script, cfg_path)
+    c2d_vh_run_python_script(
+      py_script, cfg_path, out_dir,
+      user_python = params$VH_python_exe, env_bat = env_bat,
+      label = "Rendu Python des frames", tag = "Cartino2D Video"
+    )
   } else if (identical(moteur_rendu, "pyqgis")) {
     qgis_runner <- c2d_vh_detect_qgis_runner(params$VH_qgis_dir)
     py_script   <- file.path(c2d_dir, "Cartino2D_Etape17_Video_pyqgis.py")

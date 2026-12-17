@@ -85,7 +85,11 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
 
   telfile_cmd <- c2d_vh_detect_run_telfile(params$VH_run_telfile_cmd)
   env_bat     <- c2d_vh_detect_telemac_env(params$VH_telemac_env_bat)
-  py_bin      <- c2d_vh_detect_python(params$VH_python_exe)
+  py_bin <- if (!c2d_vh_can_use_telemac_bat(params$VH_python_exe)) {
+    tryCatch(c2d_vh_detect_python(params$VH_python_exe), error = function(e) NULL)
+  } else {
+    NULL
+  }
 
   extra_pluie_dirs <- character(0)
   if (exists("dsnPluie", envir = .GlobalEnv, inherits = FALSE)) {
@@ -147,7 +151,7 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
   if (isTRUE(params$VH_do_alter_html)) {
     res_to_render <- c2d_vh_run_alter(
       res_file, out_dir, params$VH_alter_vars_html, telfile_cmd,
-      env_bat = env_bat, py_bin = py_bin, tag = "Cartino2D Dashboard"
+      env_bat = env_bat, py_bin = py_bin, user_python = params$VH_python_exe, tag = "Cartino2D Dashboard"
     )
   }
 
@@ -185,7 +189,11 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
 
   cfg_path  <- c2d_dash_write_config(cfg, out_dir)
   py_script <- file.path(c2d_dir, "Cartino2D_Etape18_Dashboard_python.py")
-  c2d_dash_run_python(py_bin, py_script, cfg_path)
+  c2d_vh_run_python_script(
+    py_script, cfg_path, out_dir,
+    user_python = params$VH_python_exe, env_bat = env_bat,
+    label = "Generation overlays & dashboard HTML", tag = "Cartino2D Dashboard"
+  )
 
   dash_html <- file.path(out_dir, "dashboard.html")
   message("[Cartino2D Dashboard] Termine : ", normalizePath(dash_html, winslash = "/", mustWork = FALSE))
