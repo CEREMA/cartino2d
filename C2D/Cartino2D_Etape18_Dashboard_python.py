@@ -1206,6 +1206,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         <option value="15">15 fps</option>
       </select>
     </div>
+    <div class="tb-group" style="justify-content:space-between;">
+      <span class="tb-label">Resolution :</span>
+      <select id="exportQualitySelect">
+        <option value="1920" selected>Full HD (1920px, 16 Mbps)</option>
+        <option value="2560">Ultra HD / 2K (2560px, 24 Mbps)</option>
+        <option value="0">Ecran natif (1x, 12 Mbps)</option>
+      </select>
+    </div>
     <div style="font-size:11px; color:var(--muted);">
       Enregistre la fenetre debut -&gt; fin avec les panneaux visibles et le fond de carte.
     </div>
@@ -1494,7 +1502,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const sz = m.getSize();
     if (sz.x <= 0 || sz.y <= 0) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = videoExportRunning
+      ? Math.min(2.5, Math.max(window.devicePixelRatio || 1, 2))
+      : Math.min(window.devicePixelRatio || 1, 2);
     const cw = Math.max(1, Math.round(sz.x * dpr));
     const ch = Math.max(1, Math.round(sz.y * dpr));
     if (st.cvs.width !== cw || st.cvs.height !== ch) {
@@ -2506,16 +2516,26 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   function composeDashboardToCanvas(compCvs) {
     const ctx = compCvs.getContext("2d");
-    const appW = compCvs.width, appH = compCvs.height;
+    const wsEl = document.querySelector(".workspace");
+    const wsRect = wsEl.getBoundingClientRect();
+    const logW = Math.max(1, wsRect.width);
     const topH = 56;
+    const logH = topH + Math.max(1, wsRect.height);
+    const uiScale = compCvs.width / logW;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, appW, appH);
+    ctx.fillRect(0, 0, compCvs.width, compCvs.height);
+    ctx.scale(uiScale, uiScale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
 
     // Top banner
     ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, appW, topH);
+    ctx.fillRect(0, 0, logW, topH);
     ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(0, topH); ctx.lineTo(appW, topH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, topH); ctx.lineTo(logW, topH); ctx.stroke();
 
     const logoImg = document.querySelector("#logoWrap img");
     if (isImageOriginClean(logoImg)) {
@@ -2527,29 +2547,24 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     titleLines.forEach((ln, li) => {
       const yPos = topH * 0.5 + (li - (titleLines.length - 1) * 0.5) * 15;
-      ctx.fillText(ln, appW * 0.5, yPos);
+      ctx.fillText(ln, logW * 0.5, yPos);
     });
     const tTxt = document.getElementById("timeDisplay").textContent || "";
     ctx.fillStyle = "#0f172a";
-    ctx.fillRect(appW - 196, 12, 184, 32);
+    ctx.fillRect(logW - 196, 12, 184, 32);
     ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px Consolas, monospace";
-    ctx.textAlign = "center"; ctx.fillText(tTxt, appW - 104, 28);
+    ctx.textAlign = "center"; ctx.fillText(tTxt, logW - 104, 28);
 
-    // Map panes
-    const wsEl = document.querySelector(".workspace");
-    const wsRect = wsEl.getBoundingClientRect();
-    const scaleX = appW / Math.max(1, wsRect.width);
-    const scaleY = (appH - topH) / Math.max(1, wsRect.height);
-
-    const visKeys = tplKeys.filter((k) => !document.getElementById("pane_" + k).classList.contains("hidden"));
+    // Map panes in logical workspace coordinates
+    const visKeys = getVisibleKeys();
     for (const k of visKeys) {
       const paneEl = document.getElementById("pane_" + k);
       const mapEl = document.getElementById("map_" + k);
       const pr = paneEl.getBoundingClientRect();
-      const px = (pr.left - wsRect.left) * scaleX;
-      const py = topH + (pr.top - wsRect.top) * scaleY;
-      const pw = pr.width * scaleX;
-      const ph = pr.height * scaleY;
+      const px = pr.left - wsRect.left;
+      const py = topH + (pr.top - wsRect.top);
+      const pw = pr.width;
+      const ph = pr.height;
 
       ctx.save();
       ctx.beginPath(); ctx.rect(px, py, pw, ph); ctx.clip();
@@ -2564,7 +2579,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         if (!isImageOriginClean(tile)) return;
         const tr = tile.getBoundingClientRect();
         try {
-          ctx.drawImage(tile, px + (tr.left - mr.left) * scaleX, py + (tr.top - mr.top) * scaleY, tr.width * scaleX, tr.height * scaleY);
+          ctx.drawImage(tile, px + (tr.left - mr.left), py + (tr.top - mr.top), tr.width, tr.height);
         } catch (e) {}
       });
       ctx.filter = "none"; ctx.globalAlpha = 1.0;
@@ -2574,7 +2589,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       if (rAct && rAct._image && rAct._image.style.opacity !== "0" && isImageOriginClean(rAct._image)) {
         const rr = rAct._image.getBoundingClientRect();
         ctx.globalAlpha = parseFloat(rAct._image.style.opacity) || 0.62;
-        try { ctx.drawImage(rAct._image, px + (rr.left - mr.left) * scaleX, py + (rr.top - mr.top) * scaleY, rr.width * scaleX, rr.height * scaleY); } catch (e) {}
+        try { ctx.drawImage(rAct._image, px + (rr.left - mr.left), py + (rr.top - mr.top), rr.width, rr.height); } catch (e) {}
         ctx.globalAlpha = 1.0;
       }
 
@@ -2584,7 +2599,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       } else if (!isWebGL && ovActive[k] && ovActive[k]._image && isImageOriginClean(ovActive[k]._image)) {
         const or = ovActive[k]._image.getBoundingClientRect();
         ctx.globalAlpha = currentOpacity;
-        try { ctx.drawImage(ovActive[k]._image, px + (or.left - mr.left) * scaleX, py + (or.top - mr.top) * scaleY, or.width * scaleX, or.height * scaleY); } catch (e) {}
+        try { ctx.drawImage(ovActive[k]._image, px + (or.left - mr.left), py + (or.top - mr.top), or.width, or.height); } catch (e) {}
         ctx.globalAlpha = 1.0;
       }
 
@@ -2595,7 +2610,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         ctx.beginPath();
         ring.forEach((pt, ri) => {
           const cpt = maps[k].latLngToContainerPoint(pt);
-          const cx = px + cpt.x * scaleX, cy = py + cpt.y * scaleY;
+          const cx = px + cpt.x, cy = py + cpt.y;
           if (ri === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
         });
         ctx.closePath(); ctx.stroke();
@@ -2605,14 +2620,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       for (const item of (markerPools[k] || [])) {
         if (!item.visible) continue;
         const cpt = maps[k].latLngToContainerPoint([item.pt.lat, item.pt.lon]);
-        const mx = px + cpt.x * scaleX, my = py + cpt.y * scaleY;
+        const mx = px + cpt.x, my = py + cpt.y;
         const isGreen = item.state === "green";
         ctx.fillStyle = isGreen ? "#33a02c" : "#e31a1c";
         ctx.strokeStyle = "#ffffff"; ctx.lineWidth = isGreen ? 1.0 : 1.5;
         ctx.beginPath(); ctx.arc(mx, my, isGreen ? 4 : 6.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
 
-      // Badge & Legend
+      // Badge & Hydraulic Legend
       ctx.fillStyle = "rgba(15,23,42,0.85)";
       ctx.fillRect(px + 12, py + 10, 50, 22);
       ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif";
@@ -2620,34 +2635,147 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       ctx.fillText(k, px + 37, py + 21);
 
       drawLegendCardCanvas(ctx, px + pw - 188, py + 10, D.templates[k].title, D.templates[k].legend, D.temporal_layers);
+
+      // Rain legend overlaid on map when target != mini
+      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] && (rainTarget === "both" || rainTarget === k)) {
+        const legEl = document.getElementById("rainLegend_" + k);
+        const rInfo = D.rain_layers[activeRainKey];
+        const rRows = rInfo.legend || [];
+        const rH = 14 + 16 + rRows.length * 14;
+        const rPosX = px + 10;
+        const rPosY = (legEl && legEl.getBoundingClientRect().height > 0)
+          ? (topH + legEl.getBoundingClientRect().top - wsRect.top)
+          : (py + ph - rH - 36);
+        drawLegendCardCanvas(ctx, rPosX, rPosY, rInfo.title, rRows, null);
+      }
+
+      // Leaflet scale control
+      const scaleEl = mapEl.querySelector(".leaflet-control-scale-line");
+      if (scaleEl) {
+        const sr = scaleEl.getBoundingClientRect();
+        if (sr.width > 0 && sr.height > 0) {
+          const sx = px + (sr.left - mr.left);
+          const sy = py + (sr.top - mr.top);
+          ctx.fillStyle = "rgba(255,255,255,0.86)";
+          ctx.fillRect(sx, sy, sr.width, sr.height);
+          ctx.strokeStyle = "#333333"; ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy); ctx.lineTo(sx, sy + sr.height);
+          ctx.lineTo(sx + sr.width, sy + sr.height); ctx.lineTo(sx + sr.width, sy);
+          ctx.stroke();
+          ctx.fillStyle = "#111111"; ctx.font = "bold 10px sans-serif";
+          ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          ctx.fillText(String(scaleEl.textContent || "").trim(), sx + 5, sy + sr.height * 0.5);
+        }
+      }
       ctx.restore();
     }
 
-    // Rain miniature card
-    if (rainMiniCard.style.display !== "none" && isImageOriginClean(rainMiniImg)) {
+    // Rain miniature card (bottom-left)
+    if (rainMiniCard && window.getComputedStyle(rainMiniCard).display !== "none" && activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
       const rmR = rainMiniCard.getBoundingClientRect();
-      const rx = (rmR.left - wsRect.left) * scaleX, ry = topH + (rmR.top - wsRect.top) * scaleY;
-      ctx.fillStyle = "rgba(255,255,255,0.95)";
-      ctx.fillRect(rx, ry, rmR.width * scaleX, rmR.height * scaleY);
-      ctx.strokeStyle = "#cbd5e1"; ctx.strokeRect(rx, ry, rmR.width * scaleX, rmR.height * scaleY);
-      const biR = rainMiniBox.getBoundingClientRect();
-      try {
-        ctx.drawImage(rainMiniImg, (biR.left - wsRect.left) * scaleX, topH + (biR.top - wsRect.top) * scaleY, biR.width * scaleX, biR.height * scaleY);
-      } catch (e) {}
+      if (rmR.width > 0 && rmR.height > 0) {
+        const rx = rmR.left - wsRect.left;
+        const ry = topH + (rmR.top - wsRect.top);
+        ctx.fillStyle = "rgba(255,255,255,0.95)";
+        ctx.fillRect(rx, ry, rmR.width, rmR.height);
+        ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
+        ctx.strokeRect(rx, ry, rmR.width, rmR.height);
+
+        const rtR = rainMiniTitle.getBoundingClientRect();
+        ctx.fillStyle = "#0f172a"; ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(
+          String(rainMiniTitle.textContent || ""),
+          (rtR.left - wsRect.left) + rtR.width * 0.5,
+          topH + (rtR.top - wsRect.top) + rtR.height * 0.5
+        );
+
+        const biR = rainMiniBox.getBoundingClientRect();
+        const bx = biR.left - wsRect.left;
+        const by = topH + (biR.top - wsRect.top);
+        const bw = biR.width;
+        const bh = biR.height;
+        ctx.fillStyle = "#f8fafc"; ctx.fillRect(bx, by, bw, bh);
+        ctx.save();
+        ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.clip();
+        if (isImageOriginClean(rainMiniImg)) {
+          const prevSmooth = ctx.imageSmoothingEnabled;
+          ctx.imageSmoothingEnabled = false;
+          try { ctx.drawImage(rainMiniImg, bx, by, bw, bh); } catch (e) {}
+          ctx.imageSmoothingEnabled = prevSmooth;
+        }
+        const rb = D.rain_bounds_wgs84 || D.bounds_wgs84;
+        if (rb && rb.length >= 2) {
+          const sw = rb[0], ne = rb[1];
+          const dLon = Math.max(1e-6, ne[1] - sw[1]);
+          const dLat = Math.max(1e-6, ne[0] - sw[0]);
+          ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1.2;
+          for (const ring of (D.valid_zone_rings || [])) {
+            if (!ring.length) continue;
+            ctx.beginPath();
+            ring.forEach((pt, idx) => {
+              const cx = bx + ((pt[1] - sw[1]) / dLon) * bw;
+              const cy = by + ((ne[0] - pt[0]) / dLat) * bh;
+              if (idx === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+            });
+            ctx.closePath(); ctx.stroke();
+          }
+        }
+        ctx.restore();
+        ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, bw, bh);
+
+        const rlR = rainMiniLegend.getBoundingClientRect();
+        const legRows = (D.rain_layers[activeRainKey].legend || []);
+        if (rlR.width > 0 && legRows.length) {
+          const sepX = rlR.left - wsRect.left;
+          const lyTop = topH + (rlR.top - wsRect.top);
+          ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(sepX, lyTop); ctx.lineTo(sepX, lyTop + rlR.height); ctx.stroke();
+          const rowH = Math.min(13, Math.max(9, (rlR.height - 2) / legRows.length));
+          const totalLegH = legRows.length * rowH;
+          let cy = lyTop + Math.max(0, (rlR.height - totalLegH) * 0.5);
+          ctx.font = "9.5px sans-serif";
+          ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          for (const item of legRows) {
+            ctx.fillStyle = item.color;
+            ctx.fillRect(sepX + 7, cy + rowH * 0.5 - 4, 10, 8);
+            ctx.strokeStyle = "#555"; ctx.lineWidth = 0.7;
+            ctx.strokeRect(sepX + 7, cy + rowH * 0.5 - 4, 10, 8);
+            ctx.fillStyle = "#0f172a";
+            ctx.fillText(String(item.label || "").slice(0, 18), sepX + 21, cy + rowH * 0.5);
+            cy += rowH;
+          }
+        }
+      }
     }
 
     // Hyetograph floating card
-    if (hyetoCard && hyetoCard.style.display !== "none" && !hyetoCard.classList.contains("collapsed")) {
+    if (hyetoCard && window.getComputedStyle(hyetoCard).display !== "none" && !hyetoCard.classList.contains("collapsed")) {
       const hyR = hyetoCard.getBoundingClientRect();
       const hcCvs = document.getElementById("hyetoCanvas");
-      const hx = (hyR.left - wsRect.left) * scaleX, hy = topH + (hyR.top - wsRect.top) * scaleY;
-      ctx.fillStyle = "#fff"; ctx.fillRect(hx, hy, hyR.width * scaleX, hyR.height * scaleY);
-      ctx.strokeStyle = "#cbd5e1"; ctx.strokeRect(hx, hy, hyR.width * scaleX, hyR.height * scaleY);
+      const hx = hyR.left - wsRect.left;
+      const hy = topH + (hyR.top - wsRect.top);
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(hx, hy, hyR.width, hyR.height);
+      const hdrEl = hyetoCard.querySelector(".hyeto-hdr");
+      if (hdrEl) {
+        const hdR = hdrEl.getBoundingClientRect();
+        ctx.fillStyle = "#f1f5f9"; ctx.fillRect(hx, hy, hyR.width, hdR.height);
+        ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(hx, hy + hdR.height); ctx.lineTo(hx + hyR.width, hy + hdR.height); ctx.stroke();
+        ctx.fillStyle = "#0f172a"; ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.fillText("Hyetogramme (Brut Cyan / Net Magenta)", hx + 8, hy + hdR.height * 0.5);
+      }
       const hWrap = document.getElementById("hyetoCanvasWrap").getBoundingClientRect();
       try {
-        ctx.drawImage(hcCvs, (hWrap.left - wsRect.left) * scaleX, topH + (hWrap.top - wsRect.top) * scaleY, hWrap.width * scaleX, hWrap.height * scaleY);
+        ctx.drawImage(hcCvs, hWrap.left - wsRect.left, topH + (hWrap.top - wsRect.top), hWrap.width, hWrap.height);
       } catch (e) {}
+      ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
+      ctx.strokeRect(hx, hy, hyR.width, hyR.height);
     }
+    ctx.restore();
   }
 
   document.getElementById("btnStartVideoExport").onclick = async () => {
@@ -2671,9 +2799,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     btnStart.disabled = true; btnCancel.style.display = "inline-block";
 
     const exportFps = Math.max(1, parseInt(document.getElementById("exportFpsSelect").value, 10) || 5);
+    const targetW = parseInt(document.getElementById("exportQualitySelect").value, 10) || 0;
     const appRect = document.querySelector(".workspace").getBoundingClientRect();
-    const outW = Math.max(640, Math.floor(appRect.width / 2) * 2);
-    const outH = Math.max(360, Math.floor((appRect.height + 56) / 2) * 2);
+    const rawW = Math.max(1, appRect.width);
+    const rawH = Math.max(1, appRect.height + 56);
+    const resScale = targetW > 0 ? Math.max(1.0, targetW / rawW) : 1.0;
+    const outW = Math.max(640, Math.floor((rawW * resScale) / 2) * 2);
+    const outH = Math.max(360, Math.floor((rawH * resScale) / 2) * 2);
+    const targetBps = targetW >= 2560 ? 24000000 : (targetW >= 1920 ? 16000000 : 12000000);
 
     const compCvs = document.createElement("canvas");
     compCvs.width = outW; compCvs.height = outH;
@@ -2681,6 +2814,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     document.body.appendChild(compCvs);
 
     await setFrame(winStartIdx);
+    if (rainMiniCard && window.getComputedStyle(rainMiniCard).display !== "none" && rainMiniImg && rainMiniImg.decode) {
+      await Promise.race([rainMiniImg.decode().catch(() => {}), waitMs(120)]);
+    }
     await nextAnimFrame();
     composeDashboardToCanvas(compCvs);
 
@@ -2699,7 +2835,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const vTrack = stream.getVideoTracks()[0];
     const chunks = [];
     let recError = null;
-    const rec = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 } : undefined);
+    const rec = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: targetBps } : { videoBitsPerSecond: targetBps });
     rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
     rec.onerror = (ev) => {
       recError = (ev && ev.error && ev.error.message) || "Erreur MediaRecorder";
@@ -2714,6 +2850,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       for (let fi = winStartIdx; fi <= winEndIdx; fi++) {
         if (videoExportCancel || recError) break;
         await setFrame(fi);
+        if (rainMiniCard && window.getComputedStyle(rainMiniCard).display !== "none" && rainMiniImg && rainMiniImg.decode) {
+          await Promise.race([rainMiniImg.decode().catch(() => {}), waitMs(80)]);
+        }
         await nextAnimFrame();
         await nextAnimFrame();
         composeDashboardToCanvas(compCvs);
@@ -2729,6 +2868,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
       compCvs.remove();
       videoExportRunning = false;
+      if (isWebGL) getVisibleKeys().forEach((k) => drawWebGL(k));
       btnStart.disabled = false;
       btnCancel.style.display = "none";
       if (!videoExportCancel && !recError && chunks.length) {
