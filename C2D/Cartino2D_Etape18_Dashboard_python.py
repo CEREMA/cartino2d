@@ -1159,6 +1159,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <button class="tb-btn" id="btnToggleOffsets" title="Decalage temporel independant par couche">Synchro / Offsets</button>
       <button class="tb-btn" id="btnToggleInterv">Interventions (<span id="intervCount">0</span>)</button>
       <button class="tb-btn" id="btnExportVideo" title="Exporter la vue actuelle en video MP4/WebM">Exporter video</button>
+      <button class="tb-btn active" id="btnRememberState" title="Memoriser automatiquement les parametres pour la prochaine ouverture">Memoriser: ON</button>
+      <button class="tb-btn" id="btnResetState" title="Effacer les parametres memorises et recharger les reglages par defaut">Reinit.</button>
     </div>
   </div>
 
@@ -2126,6 +2128,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     updateTemporalMarkers(obsTSec);
     drawHyeto(curFrame, hydIdx);
     preloadAround(hydIdx);
+    scheduleSaveState();
   }
 
   function startTimer() {
@@ -2142,7 +2145,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   function togglePlay() {
     playing = !playing;
     document.getElementById("btnPlay").innerHTML = playing ? "&#10074;&#10074;" : "&#9654;";
-    if (playing) startTimer(); else stopTimer();
+    if (playing) startTimer();
+    else {
+      stopTimer();
+      scheduleSaveState(150);
+    }
   }
 
   document.getElementById("btnPlay").onclick = togglePlay;
@@ -2756,6 +2763,299 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
   };
 
+  const STATE_HASH = (() => {
+    const raw = String(D.titre_evt || "") + "|" + String(D.t0_utc_sec || "") + "|" + JSON.stringify(D.bounds_wgs84 || []);
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  })();
+  const STATE_STORAGE_KEY = "c2d_dash_state_" + STATE_HASH;
+  const PREF_REMEMBER_KEY = "c2d_dash_remember_" + STATE_HASH;
+  let rememberState = true;
+  try { rememberState = (localStorage.getItem(PREF_REMEMBER_KEY) !== "0"); } catch (e) {}
+  let stateRestoring = false;
+  let saveTimer = null;
+
+  const btnRememberState = document.getElementById("btnRememberState");
+  const btnResetState = document.getElementById("btnResetState");
+  function updateRememberBtnUI() {
+    if (!btnRememberState) return;
+    btnRememberState.textContent = rememberState ? "Memoriser: ON" : "Memoriser: OFF";
+    btnRememberState.classList.toggle("active", rememberState);
+  }
+  updateRememberBtnUI();
+
+  function collectDashboardState() {
+    const activeViewBtn = document.querySelector("[data-view].active");
+    const visKeys = getVisibleKeys();
+    const refK = visKeys[0] || tplKeys[0];
+    const refMap = refK ? maps[refK] : null;
+    const c = refMap ? refMap.getCenter() : null;
+    const z = refMap ? refMap.getZoom() : null;
+    return {
+      v: 1,
+      view: activeViewBtn ? activeViewBtn.getAttribute("data-view") : "both",
+      center: c ? { lat: Number(c.lat.toFixed(6)), lng: Number(c.lng.toFixed(6)) } : null,
+      zoom: (typeof z === "number" && isFinite(z)) ? Number(z.toFixed(3)) : null,
+      basemap: document.getElementById("basemapSelect").value,
+      basemapBW: !!basemapBW,
+      basemapOpacity: Math.round(basemapOpacity * 100),
+      opacity: Math.round(currentOpacity * 100),
+      showMesh: !!showMesh,
+      meshOpacity: Math.round(meshOpacity * 100),
+      activeRainKey: activeRainKey,
+      rainTarget: rainTarget,
+      speed: String(speedMul),
+      tzMode: tzMode,
+      offsetHydH: offsetHydH,
+      offsetRainH: offsetRainH,
+      offsetObsH: offsetObsH,
+      winStartIdx: winStartIdx,
+      winEndIdx: winEndIdx,
+      curFrame: curFrame,
+      hyetoLarge: hyetoCard.classList.contains("large"),
+      hyetoCollapsed: hyetoCard.classList.contains("collapsed"),
+      intervOpen: !drawer.classList.contains("collapsed")
+    };
+  }
+
+  function persistStateNow() {
+    if (!rememberState || stateRestoring) return;
+    const st = collectDashboardState();
+    const body = JSON.stringify(st);
+    try { localStorage.setItem(STATE_STORAGE_KEY, body); } catch (e) {}
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      try {
+        fetch("/api/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: body,
+          keepalive: true
+        }).catch(() => {});
+      } catch (e) {}
+    }
+  }
+
+  function scheduleSaveState(delayMs) {
+    if (!rememberState || stateRestoring || playing || videoExportRunning) return;
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      persistStateNow();
+    }, typeof delayMs === "number" ? delayMs : 350);
+  }
+
+  async function loadSavedState() {
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      try {
+        const resp = await fetch("/api/state", { cache: "no-store" });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.ok && data.state && typeof data.state === "object") {
+            return data.state;
+          }
+        }
+      } catch (e) {}
+    }
+    try {
+      const raw = localStorage.getItem(STATE_STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (e) {}
+    return null;
+  }
+
+  function applyDashboardState(st) {
+    if (!st || typeof st !== "object") return 0;
+    stateRestoring = true;
+    let targetFrame = 0;
+    try {
+      if (st.tzMode === "utc" || st.tzMode === "paris") {
+        tzMode = st.tzMode;
+        btnTzMode.textContent = tzMode === "utc" ? "Heure: UTC" : "Heure: Paris";
+        btnTzMode.classList.toggle("active", tzMode === "paris");
+        populateWindowSelects();
+        for (const row of intervRows) {
+          const uSec = getPointUtcSec(row.pt);
+          row.el.textContent = uSec !== null ? formatUtcSec(uSec, false) : row.pt.dt_str;
+        }
+      }
+
+      if (typeof st.basemap === "string" && (st.basemap === "none" || TILE_URLS[st.basemap])) {
+        document.getElementById("basemapSelect").value = st.basemap;
+        for (const k of tplKeys) {
+          const m = maps[k];
+          if (baseLayers[k]) m.removeLayer(baseLayers[k]);
+          const nl = makeTileLayer(st.basemap);
+          if (nl) nl.addTo(m);
+          baseLayers[k] = nl;
+        }
+      }
+
+      if (typeof st.basemapBW === "boolean") {
+        basemapBW = st.basemapBW;
+        btnBW.classList.toggle("active", basemapBW);
+        for (const k of tplKeys) {
+          const pane = document.getElementById("pane_" + k);
+          if (pane) pane.classList.toggle("basemap-bw", basemapBW);
+        }
+      }
+
+      if (typeof st.basemapOpacity === "number" && isFinite(st.basemapOpacity)) {
+        const bp = Math.max(0, Math.min(100, Math.round(st.basemapOpacity)));
+        basemapOpacity = bp / 100.0;
+        document.getElementById("basemapOpacitySlider").value = String(bp);
+        document.getElementById("basemapOpacityVal").textContent = bp + "%";
+        for (const k of tplKeys) {
+          if (baseLayers[k]) baseLayers[k].setOpacity(basemapOpacity);
+        }
+      }
+
+      if (typeof st.opacity === "number" && isFinite(st.opacity)) {
+        const op = Math.max(0, Math.min(100, Math.round(st.opacity)));
+        currentOpacity = op / 100.0;
+        document.getElementById("opacitySlider").value = String(op);
+        document.getElementById("opacityVal").textContent = op + "%";
+      }
+
+      if (typeof st.showMesh === "boolean") {
+        showMesh = st.showMesh;
+        btnMesh.classList.toggle("active", showMesh);
+      }
+      if (typeof st.meshOpacity === "number" && isFinite(st.meshOpacity)) {
+        const mp = Math.max(0, Math.min(100, Math.round(st.meshOpacity)));
+        meshOpacity = mp / 100.0;
+        document.getElementById("meshOpacitySlider").value = String(mp);
+        document.getElementById("meshOpacityVal").textContent = mp + "%";
+      }
+
+      if (typeof st.activeRainKey === "string" && (st.activeRainKey === "none" || (D.rain_layers && D.rain_layers[st.activeRainKey]))) {
+        activeRainKey = st.activeRainKey;
+        rainSelect.value = activeRainKey;
+      }
+      if (typeof st.rainTarget === "string" && ["mini", "HSF", "HWH", "both"].includes(st.rainTarget)) {
+        rainTarget = st.rainTarget;
+        rainTargetSelect.value = rainTarget;
+      }
+      refreshRainPlacement();
+
+      if (typeof st.speed === "string" && parseFloat(st.speed) > 0) {
+        const spSel = document.getElementById("speedSelect");
+        if (Array.from(spSel.options).some((o) => o.value === st.speed)) {
+          spSel.value = st.speed;
+          speedMul = parseFloat(st.speed) || 1.0;
+        }
+      }
+
+      if (typeof st.offsetHydH === "number" && isFinite(st.offsetHydH)) {
+        offsetHydH = Math.max(-12, Math.min(12, st.offsetHydH));
+        offsetHydInput.value = String(offsetHydH);
+      }
+      if (typeof st.offsetRainH === "number" && isFinite(st.offsetRainH)) {
+        offsetRainH = Math.max(-12, Math.min(12, st.offsetRainH));
+        offsetRainInput.value = String(offsetRainH);
+      }
+      if (typeof st.offsetObsH === "number" && isFinite(st.offsetObsH)) {
+        offsetObsH = Math.max(-12, Math.min(12, st.offsetObsH));
+        offsetObsInput.value = String(offsetObsH);
+      }
+      document.getElementById("btnToggleOffsets").classList.toggle("active", offsetHydH !== 0 || offsetRainH !== 0 || offsetObsH !== 0);
+
+      if (D.frames.length) {
+        const maxIdx = D.frames.length - 1;
+        if (typeof st.winStartIdx === "number" && isFinite(st.winStartIdx)) {
+          winStartIdx = Math.max(0, Math.min(maxIdx, Math.round(st.winStartIdx)));
+        }
+        if (typeof st.winEndIdx === "number" && isFinite(st.winEndIdx)) {
+          winEndIdx = Math.max(winStartIdx, Math.min(maxIdx, Math.round(st.winEndIdx)));
+        }
+        slider.min = String(winStartIdx);
+        slider.max = String(winEndIdx);
+        winStartSelect.value = String(winStartIdx);
+        winEndSelect.value = String(winEndIdx);
+        if (typeof st.curFrame === "number" && isFinite(st.curFrame)) {
+          targetFrame = Math.max(winStartIdx, Math.min(winEndIdx, Math.round(st.curFrame)));
+        } else {
+          targetFrame = winStartIdx;
+        }
+      }
+
+      if (typeof st.hyetoLarge === "boolean") hyetoCard.classList.toggle("large", st.hyetoLarge);
+      if (typeof st.hyetoCollapsed === "boolean") {
+        hyetoCard.classList.toggle("collapsed", st.hyetoCollapsed);
+        document.getElementById("btnHyetoToggle").innerHTML = st.hyetoCollapsed ? "+" : "&minus;";
+      }
+      if (typeof st.intervOpen === "boolean") {
+        drawer.classList.toggle("collapsed", !st.intervOpen);
+      }
+
+      const validView = (typeof st.view === "string" && (st.view === "both" || tplKeys.includes(st.view))) ? st.view : "both";
+      document.querySelectorAll("[data-view]").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-view") === validView);
+      });
+      tplKeys.forEach((k) => {
+        const pane = document.getElementById("pane_" + k);
+        if (pane) {
+          if (validView === "both" || validView === k) pane.classList.remove("hidden");
+          else pane.classList.add("hidden");
+        }
+      });
+
+      syncLock = true;
+      try {
+        tplKeys.forEach((k) => maps[k].invalidateSize({ animate: false }));
+        if (st.center && typeof st.center.lat === "number" && typeof st.center.lng === "number" && typeof st.zoom === "number" && isFinite(st.zoom)) {
+          tplKeys.forEach((k) => maps[k].setView([st.center.lat, st.center.lng], st.zoom, { animate: false, noMoveStart: true }));
+        }
+      } finally {
+        syncLock = false;
+      }
+    } finally {
+      stateRestoring = false;
+    }
+    return targetFrame;
+  }
+
+  tplKeys.forEach((k) => {
+    if (maps[k]) {
+      maps[k].on("moveend zoomend", () => scheduleSaveState(350));
+    }
+  });
+  [".toolbar", "#offsetsPanel", "#hyetoCard", ".timeline-bar"].forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return;
+    el.addEventListener("change", () => scheduleSaveState(250));
+    el.addEventListener("input", () => scheduleSaveState(350));
+    el.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.closest("#btnRememberState,#btnResetState,#btnExportVideo,#btnStartVideoExport,#btnCancelVideoExport")) return;
+      scheduleSaveState(300);
+    });
+  });
+  if (btnRememberState) {
+    btnRememberState.onclick = () => {
+      rememberState = !rememberState;
+      try { localStorage.setItem(PREF_REMEMBER_KEY, rememberState ? "1" : "0"); } catch (e) {}
+      updateRememberBtnUI();
+      if (rememberState) persistStateNow();
+    };
+  }
+  if (btnResetState) {
+    btnResetState.onclick = async () => {
+      stateRestoring = true;
+      if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null; }
+      try { localStorage.removeItem(STATE_STORAGE_KEY); } catch (e) {}
+      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+        try { await fetch("/api/state_reset", { method: "POST" }); } catch (e) {}
+      }
+      window.location.reload();
+    };
+  }
+  window.addEventListener("beforeunload", () => {
+    if (rememberState && !stateRestoring) persistStateNow();
+  });
+
   (async function boot() {
     if (isWebGL) {
       const [posBytes, idxBytes] = await Promise.all([
@@ -2772,7 +3072,13 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       });
       glReady = true;
     }
-    await setFrame(0);
+    let startFrame = 0;
+    if (rememberState) {
+      const saved = await loadSavedState();
+      if (saved) startFrame = applyDashboardState(saved);
+    }
+    await setFrame(startFrame);
+    if (isWebGL) getVisibleKeys().forEach((k) => drawWebGL(k));
   })();
 })();
 </script>
@@ -2809,6 +3115,7 @@ import urllib.parse
 import webbrowser
 
 SERVE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_FILE = os.path.join(SERVE_DIR, "dashboard_state.json")
 
 
 def _sanitize_video_filename(raw_name):
@@ -2855,10 +3162,52 @@ class DashboardRequestHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/ping":
             self._send_json(200, {"ok": True, "dir": SERVE_DIR})
             return
+        if parsed.path == "/api/state":
+            if os.path.exists(STATE_FILE):
+                try:
+                    with open(STATE_FILE, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
+                    self._send_json(200, {"ok": True, "state": data})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+            else:
+                self._send_json(200, {"ok": True, "state": None})
+            return
         super().do_GET()
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/state":
+            try:
+                length = int(self.headers.get("Content-Length", "-1"))
+            except ValueError:
+                length = -1
+            if length < 0 or length > 524288:
+                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                return
+            raw = self.rfile.read(length)
+            try:
+                state_obj = json.loads(raw.decode("utf-8"))
+                if not isinstance(state_obj, dict):
+                    raise ValueError("State must be JSON object")
+                tmp_path = STATE_FILE + ".tmp"
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    json.dump(state_obj, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp_path, STATE_FILE)
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(200, {"ok": True})
+            return
+        if parsed.path == "/api/state_reset":
+            try:
+                if os.path.exists(STATE_FILE):
+                    os.remove(STATE_FILE)
+            except OSError as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(200, {"ok": True})
+            return
         if parsed.path != "/api/save_video":
             self._send_json(404, {"ok": False, "error": "Not found"})
             return
