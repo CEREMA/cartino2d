@@ -19,6 +19,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from Cartino2D_Etape18_RainObs_python import prepare_external_radar, prepare_rain_gauges
 from Cartino2D_Etape17_Video_python import (
     apply_etape8_antihole,
     build_meteo_france_style,
@@ -1086,6 +1087,13 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     font-size: 9.5px; display: flex; flex-direction: column; justify-content: center;
     max-height: 175px; overflow-y: auto; border-left: 1px solid #e2e8f0; padding-left: 7px;
   }
+  .map-legend.gauge-leg { top: 90px; left: 10px; right: auto; max-height: 44%; }
+  .gauge-pin { display: flex; align-items: center; gap: 3px; pointer-events: auto; }
+  .gauge-lbl {
+    background: rgba(15, 23, 42, 0.86); color: #fff; padding: 1px 4px;
+    border-radius: 3px; font-size: 10px; font-weight: 700; white-space: nowrap;
+    border: 1px solid rgba(255,255,255,0.25);
+  }
 </style>
 </head>
 <body>
@@ -1140,6 +1148,13 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         <option value="HWH">Sur HWH (droite)</option>
         <option value="both">Sur les 2 cartes</option>
       </select>
+      <span class="tb-label">Opac. pluie :</span>
+      <input type="range" id="rainOpacitySlider" min="0" max="100" value="75" style="width:65px;" />
+      <span id="rainOpacityVal">75%</span>
+    </div>
+    <div class="tb-group" id="gaugesControlsGroup" style="display:none;">
+      <button class="tb-btn active" id="btnToggleGauges" title="Afficher/masquer les pluviometres">Pluvios (<span id="gaugesCount">0</span>)</button>
+      <span id="gaugeSourceBtns" class="tb-group" style="gap:3px;"></span>
     </div>
     <div class="tb-group">
       <span class="tb-label">Vitesse :</span>
@@ -1311,6 +1326,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   let meshOpacity = 0.35;
   let activeRainKey = "none";
   let rainTarget = "mini";
+  let rainOpacity = 0.75;
+  const hasRadarExt = !!(D.radar_ext && D.radar_ext.frames && D.radar_ext.frames.length);
+  const hasGauges = !!(D.gauges && D.gauges.stations && D.gauges.stations.length);
+  let showGauges = hasGauges;
+  const enabledGaugeSources = new Set(hasGauges ? D.gauges.stations.map((s) => s.source) : []);
+  const gaugeMarkerPools = {};
+  let currentGaugeValues = {};
+  let currentGaugeRecordSec = null;
   let offsetHydH = 0.0;
   let offsetRainH = 0.0;
   let offsetObsH = 0.0;
@@ -1562,22 +1585,114 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     RUNOFF: "RUNOFF (mm/pas)",
     PLUIE_BRUTE: "Pluie brute (mm/h)"
   };
+  function rainLayerMetaFor(key) {
+    if (key === "RADAR_EXT" && hasRadarExt) return D.radar_ext;
+    return (D.rain_layers && D.rain_layers[key]) || null;
+  }
+  function rainLayerBoundsFor(key) {
+    if (key === "RADAR_EXT" && hasRadarExt && D.radar_ext.bounds_wgs84) return D.radar_ext.bounds_wgs84;
+    return rainBoundsArr;
+  }
+  function getRainColorForVal(val, palInfo) {
+    if (val === null || val === undefined || !isFinite(val)) return "#94a3b8";
+    const b = (palInfo && palInfo.bounds) || [];
+    const cols = (palInfo && palInfo.colors) || [];
+    if (!b.length || val < b[0]) return "#ffffff";
+    for (let i = 0; i < b.length - 1; i++) {
+      if (val < b[i + 1]) return cols[i] || "#3385FF";
+    }
+    return cols[cols.length - 1] || "#FF99FF";
+  }
+  function findNearestTimeEntry(arr, targetSec, field, maxDiffSec) {
+    if (!arr || !arr.length) return null;
+    let lo = 0, hi = arr.length - 1;
+    if (targetSec <= arr[lo][field]) {
+      return Math.abs(arr[lo][field] - targetSec) <= maxDiffSec ? { idx: lo, item: arr[lo] } : null;
+    }
+    if (targetSec >= arr[hi][field]) {
+      return Math.abs(arr[hi][field] - targetSec) <= maxDiffSec ? { idx: hi, item: arr[hi] } : null;
+    }
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const v = arr[mid][field];
+      if (v === targetSec) return { idx: mid, item: arr[mid] };
+      if (v < targetSec) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const cand = (Math.abs(arr[lo][field] - targetSec) < Math.abs(arr[hi][field] - targetSec)) ? lo : hi;
+    return Math.abs(arr[cand][field] - targetSec) <= maxDiffSec ? { idx: cand, item: arr[cand] } : null;
+  }
+  function makeGaugeLegendHtml(gaugesObj) {
+    if (!gaugesObj) return "";
+    let h = '<div class="leg-title">' + (gaugesObj.title || "Pluviometres") + '</div>';
+    const srcMeta = {
+      MF: '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#3385FF;border:1.5px solid #111;"></span> MF',
+      EDF: '<span style="display:inline-block;width:10px;height:10px;background:#3385FF;border:1.5px solid #1e3a8a;"></span> EDF',
+      Netatmo: '<span style="display:inline-block;width:8px;height:8px;background:#3385FF;border:1.5px solid #475569;transform:rotate(45deg);"></span> Netatmo',
+      StatIC: '<span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#3385FF;border:1.5px solid #166534;"></span> StatIC'
+    };
+    const activeSrcs = Array.from(new Set((gaugesObj.stations || []).map((s) => s.source)));
+    if (activeSrcs.length) {
+      h += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px;font-size:10px;">';
+      activeSrcs.forEach((sc) => { h += '<span style="display:inline-flex;align-items:center;gap:3px;">' + (srcMeta[sc] || sc) + '</span>'; });
+      h += '</div>';
+    }
+    for (const item of (gaugesObj.legend || [])) {
+      h += '<div class="leg-row"><span class="leg-swatch" style="background:' + item.color + '"></span><span>' + item.label + '</span></div>';
+    }
+    h += '<div class="leg-row"><span class="leg-swatch" style="background:#ffffff"></span><span>0 (sec)</span></div>';
+    h += '<div class="leg-row"><span class="leg-swatch" style="background:#94a3b8"></span><span>? Manquant (null)</span></div>';
+    if (gaugesObj.n_netatmo_filtered > 0) {
+      h += '<div style="font-size:9.5px;color:#64748b;margin-top:2px;">QC Netatmo filtres : ' + gaugesObj.n_netatmo_filtered + '</div>';
+    }
+    return h;
+  }
+  function makeGaugeShapeHtml(source, color, isNull) {
+    const sc = String(source || "").toLowerCase();
+    const border = sc === "edf" ? "#1e3a8a" : (sc === "netatmo" ? "#475569" : (sc === "static" ? "#166534" : "#111827"));
+    const inner = isNull ? '<span style="color:#fff;font-size:9px;font-weight:700;line-height:1;">?</span>' : "";
+    let style = "width:12px;height:12px;background:" + color + ";border:2px solid " + border + ";display:flex;align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(0,0,0,0.45);";
+    if (sc === "edf") style += "border-radius:1px;";
+    else if (sc === "netatmo") style += "width:10px;height:10px;transform:rotate(45deg);border-radius:1px;";
+    else if (sc === "static") style += "border-radius:3px;";
+    else style += "border-radius:50%;";
+    return '<div style="' + style + '">' + inner + '</div>';
+  }
+  function makeGaugeDivIcon(station, val, showLabel) {
+    const isNull = (val === null || val === undefined || !isFinite(val));
+    const col = getRainColorForVal(val, D.gauges);
+    const shapeHtml = makeGaugeShapeHtml(station.source, col, isNull);
+    const lblTxt = isNull ? "?" : (val === 0 ? "0" : val.toFixed(1));
+    const lblHtml = showLabel ? '<span class="gauge-lbl">' + lblTxt + '</span>' : "";
+    return L.divIcon({
+      className: "",
+      iconSize: [showLabel ? 52 : 16, 16],
+      iconAnchor: [8, 8],
+      html: '<div class="gauge-pin">' + shapeHtml + lblHtml + '</div>'
+    });
+  }
+
   for (const rk of rainKeys) {
     const opt = document.createElement("option");
     opt.value = rk;
     opt.textContent = RAIN_LABELS[rk] || (D.rain_layers[rk] && D.rain_layers[rk].title) || rk;
     rainSelect.appendChild(opt);
   }
-  if (!rainKeys.length) {
+  if (hasRadarExt) {
+    const optExt = document.createElement("option");
+    optExt.value = "RADAR_EXT";
+    optExt.textContent = D.radar_ext.title || "Radar etendu (zone large)";
+    rainSelect.appendChild(optExt);
+  }
+  if (!rainKeys.length && !hasRadarExt) {
     rainSelect.disabled = true;
     rainTargetSelect.disabled = true;
-    rainSelect.title = "Variable ACC RUNOFF ou pluie_file non disponible dans ce .res";
+    rainSelect.title = "Variable ACC RUNOFF, pluie_file ou radar_ext_path non disponible";
   }
 
-  // Size miniature box unstretched and render basin contour SVG matching rain_bounds_wgs84
-  (function initMiniSvg() {
-    const rb = D.rain_bounds_wgs84 || D.bounds_wgs84;
-    const sw = rb[0], ne = rb[1];
+  function updateMiniBoxGeometry(rb) {
+    const useB = rb || D.rain_bounds_wgs84 || D.bounds_wgs84;
+    const sw = useB[0], ne = useB[1];
     const dLon = Math.max(1e-6, ne[1] - sw[1]);
     const dLat = Math.max(1e-6, ne[0] - sw[0]);
     const cosMid = Math.max(0.2, Math.cos(((sw[0] + ne[0]) * 0.5) * Math.PI / 180));
@@ -1599,7 +1714,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       paths += '<path d="' + d + 'Z" fill="none" stroke="#1e293b" stroke-width="1.4" vector-effect="non-scaling-stroke" />';
     }
     rainMiniSvg.innerHTML = paths;
-  })();
+  }
+  updateMiniBoxGeometry(rainBoundsArr);
 
   const TILE_URLS = {
     ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
@@ -1694,7 +1810,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     pane.id = "pane_" + k;
     pane.innerHTML = '<div id="map_' + k + '" style="width:100%;height:100%;"></div>' +
       '<div class="map-badge">' + k + '</div>' +
-      '<div class="map-legend" id="rainLegend_' + k + '" style="display:none;left:10px;right:auto;bottom:36px;"></div>' +
+      '<div class="map-legend" id="rainLegend_' + k + '" style="display:none;left:10px;right:auto;bottom:36px;top:auto;"></div>' +
+      '<div class="map-legend gauge-leg" id="gaugeLegend_' + k + '" style="display:none;"></div>' +
       '<div class="map-legend">' + makeLegendHtml(D.templates[k], true) + '</div>';
     mapsWrap.appendChild(pane);
 
@@ -1730,6 +1847,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }, true);
     m.createPane("rainPane");
     m.getPane("rainPane").style.zIndex = 350;
+    m.createPane("gaugePane");
+    m.getPane("gaugePane").style.zIndex = 660;
 
     const bl = makeTileLayer("ign_ortho");
     if (bl) bl.addTo(m);
@@ -1761,9 +1880,33 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     markerPools[k] = mPool;
 
+    const gPool = [];
+    if (hasGauges) {
+      for (const st of D.gauges.stations) {
+        const gm = L.marker([st.lat, st.lon], {
+          pane: "gaugePane",
+          icon: makeGaugeDivIcon(st, null, false)
+        });
+        gm.bindPopup(() => {
+          const v = currentGaugeValues ? currentGaugeValues[st.id] : null;
+          const vTxt = (v === null || v === undefined || !isFinite(v))
+            ? "Manquant (null)"
+            : (v.toFixed(2) + " " + (D.gauges.unit || "mm"));
+          const tTxt = currentGaugeRecordSec !== null ? formatUtcSec(currentGaugeRecordSec, true) : "--";
+          return '<b>' + st.nom + '</b> (' + st.source + ')<br/><b>ID :</b> ' + st.id +
+            '<br/><b>Pluie :</b> ' + vTxt + '<br/><b>Pas :</b> ' + tTxt;
+        });
+        gPool.push({ station: st, marker: gm, visible: false, lastKey: "" });
+      }
+    }
+    gaugeMarkerPools[k] = gPool;
+
     m.on("move zoom moveend zoomend resize", () => {
       syncFrom(k);
       if (isWebGL) drawWebGL(k);
+    });
+    m.on("zoomend", () => {
+      if (hasGauges) updateGaugeMarkers(currentGaugeRecordSec, true);
     });
     maps[k] = m;
   });
@@ -2069,13 +2212,53 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         " (pas " + (hydIdx + 1) + ")";
     }
     if (effRainEl) {
-      const rUtc = getFrameUtcSec(rainFr);
-      effRainEl.textContent = "Effectif : " + (rUtc !== null ? formatUtcSec(rUtc, true) : rainFr.dt_str) +
-        " (pas " + (rainIdx + 1) + ")";
+      if (activeRainKey === "RADAR_EXT" && hasRadarExt) {
+        const targetUtc = (baseUtc !== null ? baseUtc : 0) + offsetRainH * 3600;
+        const radMatch = findNearestTimeEntry(D.radar_ext.frames, targetUtc, "t_utc_sec", 7200);
+        effRainEl.textContent = radMatch
+          ? ("Effectif : " + formatUtcSec(radMatch.item.t_utc_sec, true) + " (radar " + (radMatch.idx + 1) + ")")
+          : "Effectif : hors fenetre radar";
+      } else {
+        const rUtc = getFrameUtcSec(rainFr);
+        effRainEl.textContent = "Effectif : " + (rUtc !== null ? formatUtcSec(rUtc, true) : rainFr.dt_str) +
+          " (pas " + (rainIdx + 1) + ")";
+      }
     }
     if (effObsEl) {
       const oUtc = baseUtc !== null ? baseUtc + offsetObsH * 3600 : null;
       effObsEl.textContent = "Effectif : " + (oUtc !== null ? formatUtcSec(oUtc, true) : ("t = " + (obsSec / 3600).toFixed(2) + " h"));
+    }
+  }
+
+  function updateGaugeMarkers(obsUtcSec, reuseLastRecord) {
+    if (!hasGauges) return;
+    let rec = null;
+    if (!reuseLastRecord) {
+      const match = (obsUtcSec !== null && isFinite(obsUtcSec))
+        ? findNearestTimeEntry(D.gauges.records, obsUtcSec, "t_utc_sec", 3600)
+        : null;
+      currentGaugeRecordSec = match ? match.item.t_utc_sec : null;
+      currentGaugeValues = match ? (match.item.values || {}) : {};
+    }
+    for (const k of tplKeys) {
+      const m = maps[k];
+      if (!m) continue;
+      const showLabel = m.getZoom() >= 10;
+      for (const item of (gaugeMarkerPools[k] || [])) {
+        const st = item.station;
+        const wantVisible = showGauges && enabledGaugeSources.has(st.source);
+        if (!wantVisible) {
+          if (item.visible) { m.removeLayer(item.marker); item.visible = false; }
+          continue;
+        }
+        if (!item.visible) { item.marker.addTo(m); item.visible = true; }
+        const val = Object.prototype.hasOwnProperty.call(currentGaugeValues, st.id) ? currentGaugeValues[st.id] : null;
+        const keyStr = (val === null || val === undefined ? "null" : val.toFixed(2)) + "|" + (showLabel ? "1" : "0");
+        if (item.lastKey !== keyStr) {
+          item.marker.setIcon(makeGaugeDivIcon(st, val, showLabel));
+          item.lastKey = keyStr;
+        }
+      }
     }
   }
 
@@ -2124,17 +2307,30 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
       }
 
+      const rMeta = rainLayerMetaFor(activeRainKey);
       const showRainOnK = (
-        activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] &&
+        activeRainKey !== "none" && rMeta &&
         (rainTarget === "both" || rainTarget === k)
       );
-      if (showRainOnK) {
-        const rUrl = frameUrl(activeRainKey, rainIdx, D.rain_layers[activeRainKey].dir);
+      let rUrl = "";
+      if (activeRainKey === "RADAR_EXT" && hasRadarExt) {
+        const targetUtc = (refUtc !== null ? refUtc : (D.t0_utc_sec || 0) + tRefSec) + offsetRainH * 3600;
+        const radMatch = findNearestTimeEntry(D.radar_ext.frames, targetUtc, "t_utc_sec", 7200);
+        if (radMatch) {
+          rUrl = (D.frames_b64 && D.frames_b64["RADAR_EXT"])
+            ? (D.frames_b64["RADAR_EXT"][radMatch.idx] || "")
+            : radMatch.item.file;
+        }
+      } else if (activeRainKey !== "none" && rMeta) {
+        rUrl = frameUrl(activeRainKey, rainIdx, rMeta.dir);
+      }
+
+      if (showRainOnK && rUrl) {
         const rAct = rainActive[k];
         const rStby = rainStandby[k];
         if (rStby) {
           rStby.setUrl(rUrl);
-          rStby.setOpacity(0.62);
+          rStby.setOpacity(rainOpacity);
           if (rAct) rAct.setOpacity(0);
           rainActive[k] = rStby;
           rainStandby[k] = rAct;
@@ -2144,10 +2340,20 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         if (rainStandby[k]) rainStandby[k].setOpacity(0);
       }
     }
-    if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] && rainTarget === "mini") {
-      rainMiniImg.src = frameUrl(activeRainKey, rainIdx, D.rain_layers[activeRainKey].dir);
+    if (activeRainKey !== "none" && rainTarget === "mini") {
+      if (activeRainKey === "RADAR_EXT" && hasRadarExt) {
+        const targetUtc = (refUtc !== null ? refUtc : (D.t0_utc_sec || 0) + tRefSec) + offsetRainH * 3600;
+        const radMatch = findNearestTimeEntry(D.radar_ext.frames, targetUtc, "t_utc_sec", 7200);
+        rainMiniImg.src = radMatch
+          ? ((D.frames_b64 && D.frames_b64["RADAR_EXT"]) ? (D.frames_b64["RADAR_EXT"][radMatch.idx] || "") : radMatch.item.file)
+          : "";
+      } else if (D.rain_layers && D.rain_layers[activeRainKey]) {
+        rainMiniImg.src = frameUrl(activeRainKey, rainIdx, D.rain_layers[activeRainKey].dir);
+      }
     }
     updateTemporalMarkers(obsTSec);
+    const obsUtcSec = refUtc !== null ? (refUtc + offsetObsH * 3600) : ((D.t0_utc_sec || 0) + obsTSec);
+    updateGaugeMarkers(obsUtcSec, false);
     drawHyeto(curFrame, hydIdx);
     preloadAround(hydIdx);
     scheduleSaveState();
@@ -2238,7 +2444,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   };
 
   function refreshRainPlacement() {
-    const hasLayer = (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]);
+    const rInfo = rainLayerMetaFor(activeRainKey);
+    const hasLayer = (activeRainKey !== "none" && !!rInfo);
+    const rbArr = rainLayerBoundsFor(activeRainKey);
+    const rbLeaflet = L.latLngBounds(rbArr[0], rbArr[1]);
+    tplKeys.forEach((k) => {
+      if (rainActive[k]) rainActive[k].setBounds(rbLeaflet);
+      if (rainStandby[k]) rainStandby[k].setBounds(rbLeaflet);
+    });
     if (!hasLayer) {
       rainMiniCard.style.display = "none";
       for (const k of tplKeys) {
@@ -2247,8 +2460,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
       return;
     }
-    const rInfo = D.rain_layers[activeRainKey];
     if (rainTarget === "mini") {
+      updateMiniBoxGeometry(rbArr);
       rainMiniTitle.textContent = rInfo.title || activeRainKey;
       let lh = "";
       for (const item of (rInfo.legend || [])) {
@@ -2274,6 +2487,58 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
   }
+
+  function refreshGaugeLegendUI() {
+    tplKeys.forEach((k) => {
+      const gl = document.getElementById("gaugeLegend_" + k);
+      if (!gl) return;
+      if (hasGauges && showGauges) {
+        gl.innerHTML = makeGaugeLegendHtml(D.gauges);
+        gl.style.display = "block";
+      } else {
+        gl.style.display = "none";
+      }
+    });
+  }
+
+  if (hasGauges) {
+    document.getElementById("gaugesControlsGroup").style.display = "inline-flex";
+    document.getElementById("gaugesCount").textContent = String(D.gauges.stations.length);
+    const btnToggleGauges = document.getElementById("btnToggleGauges");
+    const srcWrap = document.getElementById("gaugeSourceBtns");
+    const uniqSrcs = Array.from(new Set(D.gauges.stations.map((s) => s.source)));
+    uniqSrcs.forEach((sc) => {
+      const b = document.createElement("button");
+      b.className = "tb-btn active";
+      b.textContent = sc;
+      b.title = "Afficher/masquer la source " + sc;
+      b.onclick = () => {
+        if (enabledGaugeSources.has(sc)) enabledGaugeSources.delete(sc);
+        else enabledGaugeSources.add(sc);
+        b.classList.toggle("active", enabledGaugeSources.has(sc));
+        updateGaugeMarkers(currentGaugeRecordSec, true);
+      };
+      srcWrap.appendChild(b);
+    });
+    btnToggleGauges.onclick = () => {
+      showGauges = !showGauges;
+      btnToggleGauges.classList.toggle("active", showGauges);
+      refreshGaugeLegendUI();
+      updateGaugeMarkers(currentGaugeRecordSec, true);
+    };
+    refreshGaugeLegendUI();
+  }
+
+  document.getElementById("rainOpacitySlider").oninput = (e) => {
+    rainOpacity = parseInt(e.target.value, 10) / 100.0;
+    document.getElementById("rainOpacityVal").textContent = e.target.value + "%";
+    for (const k of tplKeys) {
+      const rAct = rainActive[k];
+      if (rAct && activeRainKey !== "none" && (rainTarget === "both" || rainTarget === k)) {
+        rAct.setOpacity(rainOpacity);
+      }
+    }
+  };
 
   rainSelect.onchange = (e) => {
     activeRainKey = e.target.value;
@@ -2588,7 +2853,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       const rAct = rainActive[k];
       if (rAct && rAct._image && rAct._image.style.opacity !== "0" && isImageOriginClean(rAct._image)) {
         const rr = rAct._image.getBoundingClientRect();
-        ctx.globalAlpha = parseFloat(rAct._image.style.opacity) || 0.62;
+        ctx.globalAlpha = parseFloat(rAct._image.style.opacity) || rainOpacity;
         try { ctx.drawImage(rAct._image, px + (rr.left - mr.left), py + (rr.top - mr.top), rr.width, rr.height); } catch (e) {}
         ctx.globalAlpha = 1.0;
       }
@@ -2627,6 +2892,49 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         ctx.beginPath(); ctx.arc(mx, my, isGreen ? 4 : 6.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
 
+      // Visible rain gauges
+      if (hasGauges && showGauges) {
+        const showGLabel = maps[k].getZoom() >= 10;
+        for (const item of (gaugeMarkerPools[k] || [])) {
+          if (!item.visible) continue;
+          const st = item.station;
+          const cpt = maps[k].latLngToContainerPoint([st.lat, st.lon]);
+          const gx = px + cpt.x, gy = py + cpt.y;
+          const val = Object.prototype.hasOwnProperty.call(currentGaugeValues, st.id) ? currentGaugeValues[st.id] : null;
+          const isNull = (val === null || val === undefined || !isFinite(val));
+          const col = getRainColorForVal(val, D.gauges);
+          const scLow = String(st.source || "").toLowerCase();
+          const bCol = scLow === "edf" ? "#1e3a8a" : (scLow === "netatmo" ? "#475569" : (scLow === "static" ? "#166534" : "#111827"));
+          ctx.fillStyle = col;
+          ctx.strokeStyle = bCol; ctx.lineWidth = 1.8;
+          if (scLow === "edf") {
+            ctx.fillRect(gx - 5.5, gy - 5.5, 11, 11);
+            ctx.strokeRect(gx - 5.5, gy - 5.5, 11, 11);
+          } else if (scLow === "netatmo") {
+            ctx.save(); ctx.translate(gx, gy); ctx.rotate(Math.PI / 4);
+            ctx.fillRect(-5, -5, 10, 10); ctx.strokeRect(-5, -5, 10, 10);
+            ctx.restore();
+          } else {
+            ctx.beginPath(); ctx.arc(gx, gy, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
+          if (isNull) {
+            ctx.fillStyle = "#fff"; ctx.font = "bold 9px sans-serif";
+            ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.fillText("?", gx, gy + 0.5);
+          }
+          if (showGLabel) {
+            const lTxt = isNull ? "?" : (val === 0 ? "0" : val.toFixed(1));
+            ctx.font = "bold 9.5px sans-serif";
+            const tw = ctx.measureText(lTxt).width;
+            ctx.fillStyle = "rgba(15,23,42,0.86)";
+            ctx.fillRect(gx + 8, gy - 7, tw + 7, 14);
+            ctx.fillStyle = "#ffffff";
+            ctx.textAlign = "left"; ctx.textBaseline = "middle";
+            ctx.fillText(lTxt, gx + 11.5, gy);
+          }
+        }
+      }
+
       // Badge & Hydraulic Legend
       ctx.fillStyle = "rgba(15,23,42,0.85)";
       ctx.fillRect(px + 12, py + 10, 50, 22);
@@ -2635,18 +2943,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       ctx.fillText(k, px + 37, py + 21);
 
       drawLegendCardCanvas(ctx, px + pw - 188, py + 10, D.templates[k].title, D.templates[k].legend, D.temporal_layers);
+      if (hasGauges && showGauges) {
+        drawLegendCardCanvas(ctx, px + 10, py + 90, D.gauges.title, D.gauges.legend, null);
+      }
 
       // Rain legend overlaid on map when target != mini
-      if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] && (rainTarget === "both" || rainTarget === k)) {
+      const rLegInfo = rainLayerMetaFor(activeRainKey);
+      if (activeRainKey !== "none" && rLegInfo && (rainTarget === "both" || rainTarget === k)) {
         const legEl = document.getElementById("rainLegend_" + k);
-        const rInfo = D.rain_layers[activeRainKey];
-        const rRows = rInfo.legend || [];
+        const rRows = rLegInfo.legend || [];
         const rH = 14 + 16 + rRows.length * 14;
         const rPosX = px + 10;
         const rPosY = (legEl && legEl.getBoundingClientRect().height > 0)
           ? (topH + legEl.getBoundingClientRect().top - wsRect.top)
           : (py + ph - rH - 36);
-        drawLegendCardCanvas(ctx, rPosX, rPosY, rInfo.title, rRows, null);
+        drawLegendCardCanvas(ctx, rPosX, rPosY, rLegInfo.title, rRows, null);
       }
 
       // Leaflet scale control
@@ -2672,7 +2983,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     // Rain miniature card (bottom-left)
-    if (rainMiniCard && window.getComputedStyle(rainMiniCard).display !== "none" && activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey]) {
+    const miniMeta = rainLayerMetaFor(activeRainKey);
+    if (rainMiniCard && window.getComputedStyle(rainMiniCard).display !== "none" && activeRainKey !== "none" && miniMeta) {
       const rmR = rainMiniCard.getBoundingClientRect();
       if (rmR.width > 0 && rmR.height > 0) {
         const rx = rmR.left - wsRect.left;
@@ -2705,7 +3017,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           try { ctx.drawImage(rainMiniImg, bx, by, bw, bh); } catch (e) {}
           ctx.imageSmoothingEnabled = prevSmooth;
         }
-        const rb = D.rain_bounds_wgs84 || D.bounds_wgs84;
+        const rb = rainLayerBoundsFor(activeRainKey);
         if (rb && rb.length >= 2) {
           const sw = rb[0], ne = rb[1];
           const dLon = Math.max(1e-6, ne[1] - sw[1]);
@@ -2727,7 +3039,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         ctx.strokeRect(bx, by, bw, bh);
 
         const rlR = rainMiniLegend.getBoundingClientRect();
-        const legRows = (D.rain_layers[activeRainKey].legend || []);
+        const legRows = (miniMeta.legend || []);
         if (rlR.width > 0 && legRows.length) {
           const sepX = rlR.left - wsRect.left;
           const lyTop = topH + (rlR.top - wsRect.top);
@@ -2960,6 +3272,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       meshOpacity: Math.round(meshOpacity * 100),
       activeRainKey: activeRainKey,
       rainTarget: rainTarget,
+      rainOpacity: Math.round(rainOpacity * 100),
+      showGauges: !!showGauges,
       speed: String(speedMul),
       tzMode: tzMode,
       offsetHydH: offsetHydH,
@@ -3083,13 +3397,25 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById("meshOpacityVal").textContent = mp + "%";
       }
 
-      if (typeof st.activeRainKey === "string" && (st.activeRainKey === "none" || (D.rain_layers && D.rain_layers[st.activeRainKey]))) {
+      if (typeof st.activeRainKey === "string" && (st.activeRainKey === "none" || !!rainLayerMetaFor(st.activeRainKey))) {
         activeRainKey = st.activeRainKey;
         rainSelect.value = activeRainKey;
       }
       if (typeof st.rainTarget === "string" && ["mini", "HSF", "HWH", "both"].includes(st.rainTarget)) {
         rainTarget = st.rainTarget;
         rainTargetSelect.value = rainTarget;
+      }
+      if (typeof st.rainOpacity === "number" && isFinite(st.rainOpacity)) {
+        const ro = Math.max(0, Math.min(100, Math.round(st.rainOpacity)));
+        rainOpacity = ro / 100.0;
+        document.getElementById("rainOpacitySlider").value = String(ro);
+        document.getElementById("rainOpacityVal").textContent = ro + "%";
+      }
+      if (typeof st.showGauges === "boolean" && hasGauges) {
+        showGauges = st.showGauges;
+        const btg = document.getElementById("btnToggleGauges");
+        if (btg) btg.classList.toggle("active", showGauges);
+        refreshGaugeLegendUI();
       }
       refreshRainPlacement();
 
@@ -3461,7 +3787,7 @@ def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
     standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None,
-    rain_bounds_wgs84=None, t0_utc_sec=None
+    rain_bounds_wgs84=None, t0_utc_sec=None, radar_ext_data=None, gauges_data=None
 ):
     """Write standalone dashboard.html or linked files supporting PNG and WebGL modes."""
     os.makedirs(out_dir, exist_ok=True)
@@ -3484,6 +3810,8 @@ def write_dashboard_files(
         "frames": frames_meta,
         "templates": templates_meta,
         "rain_layers": rain_layers_meta or {},
+        "radar_ext": radar_ext_data,
+        "gauges": gauges_data,
         "temporal_layers": temporal_layers,
         "hyeto": hyeto_dict,
         "logo_data_uri": logo_data_uri,
@@ -3500,6 +3828,10 @@ def write_dashboard_files(
                 frames_b64[k] = _encode_layer_frames_b64(out_dir, t_info["dir"], frames_meta)
         for rk, r_info in (rain_layers_meta or {}).items():
             frames_b64[rk] = _encode_layer_frames_b64(out_dir, r_info["dir"], frames_meta)
+        if radar_ext_data and radar_ext_data.get("frames"):
+            frames_b64["RADAR_EXT"] = _encode_layer_frames_b64(
+                out_dir, radar_ext_data["dir"], radar_ext_data["frames"]
+            )
         payload["frames_b64"] = frames_b64
 
     first_line = payload["titre_evt"].splitlines()[0] if payload["titre_evt"] else "Cartino2D Dashboard"
@@ -3905,6 +4237,49 @@ def main():
             "frames": webgl_frames_b64,
         }
 
+    t0_utc_sec = _dt_to_utc_epoch(t0_dt)
+    t_end_utc_sec = (
+        t0_utc_sec + int(round(frames_meta[-1]["t_sec"]))
+        if (t0_utc_sec is not None and frames_meta)
+        else t0_utc_sec
+    )
+    radar_buf_km = float(cfg.get("radar_buffer_km", 50.0) or 50.0)
+    radar_ext_data = None
+    if cfg.get("radar_ext_path"):
+        radar_ext_data = prepare_external_radar(
+            radar_path=cfg.get("radar_ext_path"),
+            basin_bounds_crs=bounds_src,
+            crs_epsg=crs_epsg,
+            buffer_km=radar_buf_km,
+            t0_utc_sec=t0_utc_sec,
+            t_end_utc_sec=t_end_utc_sec,
+            out_dir=out_dir,
+            palette_mode=cfg.get("radar_palette") or "intensite_mmh",
+        )
+        if radar_ext_data:
+            print(
+                f"[Python] Radar etendu (+{radar_buf_km:.0f} km) : {len(radar_ext_data['frames'])} pas",
+                flush=True,
+            )
+
+    gauges_data = None
+    if cfg.get("pluvios_sources"):
+        gauges_data = prepare_rain_gauges(
+            pluvio_sources=cfg.get("pluvios_sources"),
+            basin_bounds_crs=bounds_src,
+            crs_epsg=crs_epsg,
+            buffer_km=radar_buf_km,
+            t0_utc_sec=t0_utc_sec,
+            t_end_utc_sec=t_end_utc_sec,
+            out_dir=out_dir,
+        )
+        if gauges_data:
+            print(
+                f"[Python] Pluviometres : {len(gauges_data['stations'])} stations, "
+                f"{len(gauges_data['records'])} pas (QC Netatmo rejetes={gauges_data['n_netatmo_filtered']})",
+                flush=True,
+            )
+
     html_path, _ = write_dashboard_files(
         out_dir=out_dir,
         titre_evt=cfg.get("titre_evt", ""),
@@ -3922,7 +4297,9 @@ def main():
         render_mode=mode_rendu,
         webgl_data=webgl_data,
         rain_bounds_wgs84=rain_bounds_wgs84,
-        t0_utc_sec=_dt_to_utc_epoch(t0_dt),
+        t0_utc_sec=t0_utc_sec,
+        radar_ext_data=radar_ext_data,
+        gauges_data=gauges_data,
     )
     print(f"[Python] Dashboard ({mode_rendu}) genere : {html_path} ({len(frames_meta)} pas)", flush=True)
     print(f"[Python] Lanceur local (export video direct dans le dossier) : {os.path.join(out_dir, 'ouvrir_dashboard.bat')}", flush=True)

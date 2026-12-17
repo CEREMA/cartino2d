@@ -184,7 +184,11 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
     max_frames          = if (is.null(params$VH_max_frames)) NULL else as.integer(params$VH_max_frames),
     n_workers           = if (is.null(params$VH_n_workers)) NULL else as.integer(params$VH_n_workers),
     templates           = templates_resolved,
-    couches_temporelles = params$VH_couches_temporelles
+    couches_temporelles = params$VH_couches_temporelles,
+    radar_ext_path      = params$VH_radar_ext_path,
+    radar_buffer_km     = as.numeric(params$VH_radar_buffer_km),
+    radar_palette       = params$VH_radar_palette,
+    pluvios_sources     = params$VH_pluvios_sources
   )
 
   cfg_path  <- c2d_dash_write_config(cfg, out_dir)
