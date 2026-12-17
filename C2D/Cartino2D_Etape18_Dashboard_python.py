@@ -1590,6 +1590,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     RUNOFF: "RUNOFF (mm/pas)",
     PLUIE_BRUTE: "Pluie brute (mm/h)"
   };
+  const rainBoundsArr = D.rain_bounds_wgs84 || D.bounds_wgs84;
   function rainLayerMetaFor(key) {
     if (key === "RADAR_EXT" && hasRadarExt) return D.radar_ext;
     return (D.rain_layers && D.rain_layers[key]) || null;
@@ -1730,7 +1731,6 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   };
 
   const mapBounds = L.latLngBounds(D.bounds_wgs84[0], D.bounds_wgs84[1]);
-  const rainBoundsArr = D.rain_bounds_wgs84 || D.bounds_wgs84;
   const rainBounds = L.latLngBounds(rainBoundsArr[0], rainBoundsArr[1]);
 
   function frameUrl(layerKey, frameIdx, fallbackDir) {
