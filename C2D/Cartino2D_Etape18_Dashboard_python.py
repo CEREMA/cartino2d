@@ -1027,7 +1027,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     position: absolute; bottom: 14px; right: 14px; z-index: 825;
     width: 370px; background: rgba(255, 255, 255, 0.96); color: #0f172a;
     border-radius: 7px; border: 1px solid #cbd5e1; box-shadow: 0 3px 12px rgba(0,0,0,0.28);
-    overflow: hidden; transition: width .15s ease;
+    overflow: hidden;
   }
   .hyeto-card.large { width: 590px; }
   .hyeto-hdr {
@@ -2100,9 +2100,16 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     if (card && card.classList.contains("collapsed")) return;
 
     const cvs = document.getElementById("hyetoCanvas");
-    const w = cvs.clientWidth || 370, h = cvs.clientHeight || 128;
-    if (cvs.width !== w || cvs.height !== h) { cvs.width = w; cvs.height = h; }
+    const wrap = document.getElementById("hyetoCanvasWrap");
+    const rect = wrap ? wrap.getBoundingClientRect() : cvs.getBoundingClientRect();
+    const w = Math.max(120, Math.round(rect.width || cvs.clientWidth || 370));
+    const h = Math.max(60, Math.round(rect.height || cvs.clientHeight || 128));
+    const dpr = Math.min(3, Math.max(window.devicePixelRatio || 1, 2));
+    const pxW = Math.round(w * dpr);
+    const pxH = Math.round(h * dpr);
+    if (cvs.width !== pxW || cvs.height !== pxH) { cvs.width = pxW; cvs.height = pxH; }
     const ctx = cvs.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, w, h);
@@ -2124,8 +2131,9 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     // Horizontal gridlines & Y-axis ticks (no X time ticks)
-    const nTicks = card && card.classList.contains("large") ? 4 : 3;
-    ctx.font = "9px Consolas, monospace";
+    const isLarge = !!(card && card.classList.contains("large"));
+    const nTicks = isLarge ? 4 : 3;
+    ctx.font = (isLarge ? "10.5px" : "9.5px") + " Consolas, monospace";
     ctx.textBaseline = "middle";
     for (let ti = 0; ti <= nTicks; ti++) {
       const frac = ti / nTicks;
@@ -2146,7 +2154,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       ctx.textAlign = "left";
       ctx.fillText(cumVal >= 10 ? String(Math.round(cumVal)) : cumVal.toFixed(1), pl + pw + 4, yy);
     }
-    ctx.fillStyle = "#0369a1"; ctx.font = "bold 8.5px sans-serif";
+    ctx.fillStyle = "#0369a1"; ctx.font = "bold " + (isLarge ? "9.5px" : "8.5px") + " sans-serif";
     ctx.textAlign = "left"; ctx.fillText("mm/h", 2, 7);
     ctx.fillStyle = "#6b21a8"; ctx.textAlign = "right"; ctx.fillText("mm", w - 2, 7);
 
@@ -2637,12 +2645,18 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const hyetoCard = document.getElementById("hyetoCard");
   document.getElementById("btnHyetoSize").onclick = () => {
     hyetoCard.classList.toggle("large");
-    drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+    requestAnimationFrame(() => {
+      drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+    });
   };
   document.getElementById("btnHyetoToggle").onclick = () => {
     const collapsed = hyetoCard.classList.toggle("collapsed");
     document.getElementById("btnHyetoToggle").innerHTML = collapsed ? "+" : "&minus;";
-    if (!collapsed) drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+    if (!collapsed) {
+      requestAnimationFrame(() => {
+        drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+      });
+    }
   };
 
   // UTC <-> Europe/Paris toggle
