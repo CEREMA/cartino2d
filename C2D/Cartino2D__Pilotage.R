@@ -937,6 +937,33 @@ if (length(ETAPE) >= 17 && ETAPE[17] == 1) {
   }
 }
 
+# ETAPE 18 & 19 : VIDEO DYNAMIQUE (14) & DASHBOARD HTML (15) -----------------
+do_etape_video <- (length(ETAPE) >= 18 && ETAPE[18] == 1)
+do_etape_html  <- (length(ETAPE) >= 19 && ETAPE[19] == 1)
+if (do_etape_video || do_etape_html) {
+  vh_params <- c2d_vh_load_params(chem_routine = chem_routine)
+  titre_vh <- paste(c(if (do_etape_video) "Vidéo", if (do_etape_html) "HTML"), collapse = " + ")
+  for (ic_vh in seq_len(length(nsecteur))) {
+    cont_vh <- contours[nsecteur[ic_vh], ]
+    dir_vh_c <- file.path(dsnlayer, cont_vh$NOMPOST, cont_vh$NOM)
+    if (!dir.exists(dir_vh_c)) dir_vh_c <- file.path(dsnlayer, cont_vh$NOM)
+    if (!dir.exists(dir_vh_c)) {
+      cat("[Cartino2D Vidéo/HTML] Dossier secteur introuvable :", dir_vh_c, "\n")
+      next
+    }
+    res_sel <- c2d_vh_select_res_scenarios(dir_vh_c, titre_prefix = titre_vh)
+    if (length(res_sel) == 0L) next
+    for (rf in res_sel) {
+      if (do_etape_video) {
+        Etape17_Video(res_file = rf, dsnlayerC = dir_vh_c, contour = cont_vh, params = vh_params)
+      }
+      if (do_etape_html) {
+        Etape18_Dashboard(res_file = rf, dsnlayerC = dir_vh_c, contour = cont_vh, params = vh_params)
+      }
+    }
+  }
+}
+
 if (ETAPE[1]==1)
 {
   cat("\n")

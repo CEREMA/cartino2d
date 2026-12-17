@@ -108,7 +108,9 @@ ChoixETAPE = cbind(
   "10 EN CONSTRUCTION Evaluation (CSI, Stat, VIDEOS)",
   "11 Suivi Avancement",
   "12 Vérification stabilité des calculs (.sortie -> gpkg + reprise)",
-  "13 Comparaison scénarios / fonctions de production (PNG + carte HTML)"
+  "13 Comparaison scénarios / fonctions de production (PNG + carte HTML)",
+  "14 Vidéo dynamique des résultats (.res -> MP4)",
+  "15 Dashboard HTML interactif des résultats (.res -> HTML)"
 )
 
 cat("\n")
@@ -222,7 +224,7 @@ if (length(nchoix)>0){
       
       ETAPE=ETAPE[-c(1,2)]
       
-      ETAPE=as.matrix(c(ETAPE[1:6],0,ETAPE[6],ETAPE[7:8],0,ETAPE[9],ETAPE[10],ETAPE[11],0,ETAPE[12],ETAPE[13]))
+      ETAPE=as.matrix(c(ETAPE[1:6],0,ETAPE[6],ETAPE[7:8],0,ETAPE[9],ETAPE[10],ETAPE[11],0,ETAPE[12],ETAPE[13],ETAPE[14],ETAPE[15]))
       
       fun_check_exist(file.path(dsnlayer,nomlayerC))
       if (ETAPE[5]==1){
