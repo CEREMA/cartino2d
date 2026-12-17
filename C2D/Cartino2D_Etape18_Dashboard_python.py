@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 import html
+import io
 import json
 import math
 import os
@@ -1340,7 +1341,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const D = window.DASHBOARD_DATA;
   if (!D) { alert("Donnees dashboard introuvables"); return; }
 
-  function computeEqualAreaLogoSize(natW, natH, targetArea = 1900, minH = 22, maxH = 44, maxW = 140) {
+  function computeEqualAreaLogoSize(natW, natH, targetArea = 2200, minH = 24, maxH = 44, maxW = 150) {
     if (!natW || !natH || natW <= 0 || natH <= 0) return { w: 40, h: 40 };
     const ar = natW / natH;
     let h = Math.sqrt(targetArea / ar);
@@ -4048,7 +4049,7 @@ def write_local_server_launcher(out_dir, ffmpeg_exe=None):
 
 
 def _encode_logo_data_uri(path):
-    """Encode an image logo file (.png, .jpg, .webp, .svg) as a data URI."""
+    """Encode a logo file (.png, .jpg, .webp, .svg) as a data URI, auto-cropping raster margins."""
     if not path or not os.path.exists(path):
         return None
     ext = os.path.splitext(path)[1].lower().lstrip(".")
@@ -4059,6 +4060,28 @@ def _encode_logo_data_uri(path):
         "jpg": "image/jpeg",
         "jpeg": "image/jpeg",
     }
+    if ext in ("png", "jpg", "jpeg", "webp"):
+        try:
+            with Image.open(path) as src_im:
+                im = src_im.convert("RGBA")
+                arr = np.asarray(im)
+                mask = (arr[:, :, 3] > 15) & (
+                    (arr[:, :, 0] < 245) | (arr[:, :, 1] < 245) | (arr[:, :, 2] < 245)
+                )
+                if mask.any():
+                    ys, xs = np.where(mask)
+                    pad = 2
+                    x0 = max(0, int(xs.min()) - pad)
+                    y0 = max(0, int(ys.min()) - pad)
+                    x1 = min(im.width, int(xs.max()) + 1 + pad)
+                    y1 = min(im.height, int(ys.max()) + 1 + pad)
+                    im = im.crop((x0, y0, x1, y1))
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", optimize=True)
+                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                return f"data:image/png;base64,{b64}"
+        except Exception:
+            pass
     mime = mime_map.get(ext, "image/jpeg")
     with open(path, "rb") as fh:
         b64 = base64.b64encode(fh.read()).decode("ascii")
