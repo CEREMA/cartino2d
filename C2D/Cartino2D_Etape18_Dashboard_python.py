@@ -2443,6 +2443,28 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ctx.restore();
   }
 
+  const cleanSrcCache = new Map();
+  function isImageOriginClean(img) {
+    if (!img || !img.complete || img.naturalWidth <= 0) return false;
+    const src = img.currentSrc || img.src || "";
+    if (!src) return false;
+    if (src.startsWith("data:") || src.startsWith("blob:")) return true;
+    if (cleanSrcCache.has(src)) return cleanSrcCache.get(src);
+    let clean = false;
+    try {
+      const pc = document.createElement("canvas");
+      pc.width = 1; pc.height = 1;
+      const pctx = pc.getContext("2d");
+      pctx.drawImage(img, 0, 0, 1, 1);
+      pctx.getImageData(0, 0, 1, 1);
+      clean = true;
+    } catch (e) {
+      clean = false;
+    }
+    cleanSrcCache.set(src, clean);
+    return clean;
+  }
+
   function composeDashboardToCanvas(compCvs) {
     const ctx = compCvs.getContext("2d");
     const appW = compCvs.width, appH = compCvs.height;
@@ -2457,7 +2479,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ctx.beginPath(); ctx.moveTo(0, topH); ctx.lineTo(appW, topH); ctx.stroke();
 
     const logoImg = document.querySelector("#logoWrap img");
-    if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
+    if (isImageOriginClean(logoImg)) {
       const lh = 40, lw = (logoImg.naturalWidth / logoImg.naturalHeight) * lh;
       try { ctx.drawImage(logoImg, 12, 8, lw, lh); } catch (e) {}
     }
@@ -2500,7 +2522,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       ctx.globalAlpha = basemapOpacity;
       ctx.filter = basemapBW ? "grayscale(100%) brightness(108%) contrast(92%)" : "none";
       tiles.forEach((tile) => {
-        if (!tile.complete || tile.naturalWidth <= 0) return;
+        if (!isImageOriginClean(tile)) return;
         const tr = tile.getBoundingClientRect();
         try {
           ctx.drawImage(tile, px + (tr.left - mr.left) * scaleX, py + (tr.top - mr.top) * scaleY, tr.width * scaleX, tr.height * scaleY);
@@ -2510,7 +2532,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
       // Rain overlay if rendered on this map
       const rAct = rainActive[k];
-      if (rAct && rAct._image && rAct._image.style.opacity !== "0" && rAct._image.complete && rAct._image.naturalWidth > 0) {
+      if (rAct && rAct._image && rAct._image.style.opacity !== "0" && isImageOriginClean(rAct._image)) {
         const rr = rAct._image.getBoundingClientRect();
         ctx.globalAlpha = parseFloat(rAct._image.style.opacity) || 0.62;
         try { ctx.drawImage(rAct._image, px + (rr.left - mr.left) * scaleX, py + (rr.top - mr.top) * scaleY, rr.width * scaleX, rr.height * scaleY); } catch (e) {}
@@ -2520,7 +2542,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       // Hydraulic layer (WebGL canvas or PNG overlay)
       if (isWebGL && glState[k] && glState[k].cvs) {
         try { ctx.drawImage(glState[k].cvs, px, py, pw, ph); } catch (e) {}
-      } else if (!isWebGL && ovActive[k] && ovActive[k]._image && ovActive[k]._image.complete && ovActive[k]._image.naturalWidth > 0) {
+      } else if (!isWebGL && ovActive[k] && ovActive[k]._image && isImageOriginClean(ovActive[k]._image)) {
         const or = ovActive[k]._image.getBoundingClientRect();
         ctx.globalAlpha = currentOpacity;
         try { ctx.drawImage(ovActive[k]._image, px + (or.left - mr.left) * scaleX, py + (or.top - mr.top) * scaleY, or.width * scaleX, or.height * scaleY); } catch (e) {}
@@ -2563,7 +2585,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     // Rain miniature card
-    if (rainMiniCard.style.display !== "none" && rainMiniImg.complete && rainMiniImg.naturalWidth > 0) {
+    if (rainMiniCard.style.display !== "none" && isImageOriginClean(rainMiniImg)) {
       const rmR = rainMiniCard.getBoundingClientRect();
       const rx = (rmR.left - wsRect.left) * scaleX, ry = topH + (rmR.top - wsRect.top) * scaleY;
       ctx.fillStyle = "rgba(255,255,255,0.95)";
@@ -2616,6 +2638,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
     const compCvs = document.createElement("canvas");
     compCvs.width = outW; compCvs.height = outH;
+    compCvs.style.cssText = "position:fixed;left:-99999px;top:0;pointer-events:none;";
+    document.body.appendChild(compCvs);
+
+    await setFrame(winStartIdx);
+    await nextAnimFrame();
+    composeDashboardToCanvas(compCvs);
 
     const mimeCandidates = [
       "video/webm;codecs=vp9",
@@ -2629,6 +2657,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     const ext = chosenMime.includes("mp4") ? "mp4" : "webm";
     const stream = compCvs.captureStream(exportFps);
+    const vTrack = stream.getVideoTracks()[0];
     const chunks = [];
     let recError = null;
     const rec = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 } : undefined);
@@ -2649,6 +2678,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         await nextAnimFrame();
         await nextAnimFrame();
         composeDashboardToCanvas(compCvs);
+        if (vTrack && typeof vTrack.requestFrame === "function") vTrack.requestFrame();
         const done = fi - winStartIdx + 1;
         progEl.style.width = Math.round((done / total) * 100) + "%";
         statusEl.textContent = "Capture " + done + " / " + total + " (" + ext.toUpperCase() + ")";
@@ -2657,6 +2687,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     } finally {
       try { if (rec.state !== "inactive") rec.stop(); } catch (e) {}
       await stoppedPromise;
+      try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+      compCvs.remove();
       videoExportRunning = false;
       btnStart.disabled = false;
       btnCancel.style.display = "none";
