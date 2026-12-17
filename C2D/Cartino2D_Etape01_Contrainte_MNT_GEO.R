@@ -58,6 +58,35 @@ fun_export_csv_grass <- function(raster_input, csv_output, SecteurGRASS, BatGRAS
   }
 }
 
+fun_export_tif_grass <- function(raster_input, tif_output, SecteurGRASS, BatGRASS) {
+  cmd <- paste0(
+    "r.out.gdal --quiet --overwrite -c -f input=", raster_input,
+    " output=", shQuote(tif_output),
+    " type=Float32 format=GTiff createopt=", shQuote("COMPRESS=LZW"),
+    " nodata=-9999"
+  )
+
+  tentative <- 1
+  ok <- FALSE
+
+  while (!ok && tentative <= 3) {
+    system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
+    Sys.sleep(0.2)
+    if (file.exists(tif_output) && file.info(tif_output)$size > 0) {
+      ok <- TRUE
+    } else {
+      cat("[Attente/Retry] Fichier TIF vide (tentative", tentative, ") :", basename(tif_output), "\n")
+      if (file.exists(tif_output)) unlink(tif_output)
+      Sys.sleep(1)
+      tentative <- tentative + 1
+    }
+  }
+
+  if (!ok) {
+    stop(paste("ERREUR FATALE : Impossible de générer le TIF non vide :", tif_output))
+  }
+}
+
 # Travail sur les contours d'Exzeco pour réaliser les points de contrainte et sur les limites du domaine
 Etape1_Contour = function(dsnlayer, contour, crs)
 {
@@ -1133,10 +1162,8 @@ Etape1_MNT = function(dsnlayerC,
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))  
   
   # Lignes 1073-1076 de Cartino2D_Etape01_Contrainte_MNT_GEO.R :
-  nomcsv = paste0(dsnlayerC, "/", nom_MNT, ".csv")
-  # cmd = paste0("r.out.xyz --quiet --overwrite input=", MNTFinalRond, " output=", nomcsv, " separator=comma")
-  # print(cmd); system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
-  fun_export_csv_grass(MNTFinalRond, nomcsv, SecteurGRASS, BatGRASS)
+  nomtif = paste0(dsnlayerC, "/", nom_MNT, ".tif")
+  fun_export_tif_grass(MNTFinalRond, nomtif, SecteurGRASS, BatGRASS)
   # Gestion des CN et Friction
   if (is.na(as.numeric(contour$CN)) == TRUE)
   {
@@ -1164,25 +1191,29 @@ Etape1_MNT = function(dsnlayerC,
   if (is.na(as.numeric(contour$Exzeco))==T)
   {
     #############################################################################
-    ################ PPUTILS #####################################################
+    ################ EXPORT CONTOUR CSV (sans pputils) ##########################
     #############################################################################
-    cat(nomcontour, " ---- Export du contouravec PPutils\n")
-    # export du contour en csv (conversion temporaire gpkg -> shp pour pputils shp2csv.py)
-    tmp_shp_contour <- file.path(dsnlayerC, paste0(nom_STEP1_Contour, "_tmp_pputils.shp"))
-    sf::st_write(sf::st_read(file.path(dsnlayerC, paste0(nom_STEP1_Contour, ".gpkg")), quiet = TRUE),
-                 dsn = tmp_shp_contour, delete_dsn = TRUE, quiet = TRUE)
-    setwd(chemin_pputils)
-    #Modif 20210819 Bug_python au lieu Bug_python
-    cmd = paste0(
-      Bug_python,
-      " shp2csv.py -i ",
-      tmp_shp_contour,
-      " -o ",
-      paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv")
-    )
-    print(cmd);system(cmd)
-    unlink(file.path(dsnlayerC, paste0(nom_STEP1_Contour, "_tmp_pputils.*")))
-    if (file.exists(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv"))==F){cat("PPUTILS ne fonctionne pas");browser()}
+    cat(nomcontour, " ---- Export du contour en CSV (R/sf)\n")
+    shp_tmp <- sf::st_read(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".gpkg"), quiet = TRUE)
+    attrs_tmp <- sf::st_drop_geometry(shp_tmp)
+    csv_lines <- character(0)
+    nodes_lines <- character(0)
+    for (i_feat in seq_len(nrow(shp_tmp))) {
+      xy_mat <- sf::st_coordinates(sf::st_geometry(shp_tmp)[i_feat])[, 1:2, drop = FALSE]
+      xy_str <- paste0(formatC(xy_mat[, 1], format = "f", digits = 1), ",",
+                       formatC(xy_mat[, 2], format = "f", digits = 1))
+      if (ncol(attrs_tmp) > 0) {
+        attr_str <- paste(as.character(unlist(attrs_tmp[i_feat, ])), collapse = ",")
+        csv_lines <- c(csv_lines, paste0(i_feat - 1, ",", xy_str, ",", attr_str))
+        nodes_lines <- c(nodes_lines, paste0(xy_str, ",", attr_str))
+      } else {
+        csv_lines <- c(csv_lines, paste0(i_feat - 1, ",", xy_str))
+        nodes_lines <- c(nodes_lines, paste0(xy_str, ",0.0"))
+      }
+    }
+    writeLines(csv_lines, paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv"))
+    writeLines(nodes_lines, paste0(dsnlayerC, "\\", nom_STEP1_Contour, "_nodes.csv"))
+    if (file.exists(paste0(dsnlayerC, "\\", nom_STEP1_Contour, ".csv"))==F){cat("Export CSV contour échoué");browser()}
   }
   
 }
@@ -1217,8 +1248,6 @@ Etape1_GEO = function(dsnlayerC, Exz_Pts)
     col.names = FALSE,
     sep = ","
   )
-  
-  setwd(chemin_pputils)
   
   setwd(dsnlayerC)
   nom_geo = paste0(nom_maillage, ".geo")
@@ -1374,16 +1403,8 @@ Etape1_CNFriction = function(NomParamH,
   print(cmd);system(paste0(BatGRASS," ",SecteurGRASS," --exec ",cmd))
   
   
-  nomcsv = paste0(dsnlayerC, "/", NomParamH, ".csv")
-  # cmd = paste0("r.out.xyz --quiet --overwrite input=", NomParamH_patch, " output=", nomcsv, " separator=comma")
-  # print(cmd); system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
-  fun_export_csv_grass(NomParamH_patch, nomcsv, SecteurGRASS, BatGRASS)
-  # Sécurité : si GRASS a eu un hoquet, on retente une fois après une micro-pause
-  if (!file.exists(nomcsv)) {
-    cat(">>> Tentative de récupération pour :", nomcsv, "\n")
-    Sys.sleep(0.5)
-    system(paste0(BatGRASS, " ", SecteurGRASS, " --exec ", cmd))
-  }
+  nomtif = paste0(dsnlayerC, "/", NomParamH, ".tif")
+  fun_export_tif_grass(NomParamH_patch, nomtif, SecteurGRASS, BatGRASS)
 }
 
 Etape1_fn <- function(skip_to_next)

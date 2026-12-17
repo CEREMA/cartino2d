@@ -91,6 +91,7 @@ GA_THETAS       <- 0.2    # Green-Ampt : teneur en eau à saturation SATURATED W
 # NULL = désactivé ; vecteur numérique (ex. c(0.1, 0.5, 0.7, 0.9)) = génère 1 scénario par valeur de SWI
 # pour chaque variante *_SWI présente dans FPROD (tags _SCSSWI010, _SCSCSWI050, _SCSCSWI090, ...)
 SWI_STAT        <- NULL
+Python_GPU      <- "AUTO" # Accélération GPU CuPy des scripts Python (étapes 2 & 7) : "AUTO" (ou TRUE) | FALSE (ou "CPU" pour forcer le CPU)
 
 
 ####################################################################################################################

@@ -62,6 +62,7 @@ CN_100          <- FALSE
 # TRUE  = Active le pilotage par SWI (uniquement lors d'un rejeu d'événement réel EVT/EVTS ; ignoré avec avertissement sur pluie statistique)
 # FALSE = Fonctionnement standard via ANTECEDENT MOISTURE CONDITIONS (AMC) du fichier .cas
 SWI             <- FALSE
+Python_GPU      <- "AUTO" # Accélération GPU CuPy des scripts Python (étapes 2 & 7) : "AUTO" (ou TRUE) | FALSE (ou "CPU" pour forcer le CPU)
 
 
 ####################################################################################################################

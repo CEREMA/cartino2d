@@ -4,8 +4,16 @@
 
 Etape9_PostTelemacPPutils=function()
 {
-  # choix= 1 # pputils
-  choix= 2 # qgis
+  # choix = 1 : Python export_res_asc.py (GPU CuPy si dispo, sinon CPU) | choix = 2 : QGIS
+  choix <- if (exists("choixPPutilsQgis", inherits = TRUE) && identical(as.integer(get("choixPPutilsQgis", inherits = TRUE)), 0L)) {
+    1L
+  } else if (exists("has_nvidia_gpu") && has_nvidia_gpu()) {
+    1L
+  } else {
+    2L
+  }
+  use_py_gpu <- if (exists("is_python_gpu")) is_python_gpu() else (exists("has_nvidia_gpu") && has_nvidia_gpu())
+  cat("[Étape 7] Mode export:", ifelse(choix == 1L, ifelse(use_py_gpu, "Python GPU (export_res_asc.py)", "Python CPU (export_res_asc.py --cpu)"), "QGIS (qgis_process)"), "\n")
   listeRES=list.files(dsnlayerC,pattern=".res$")
   
   toremove <- (grepl(pattern = "WD",x =listeRES) & grepl(pattern = ".res",x =listeRES)) | (grepl(pattern = "SFR",x =listeRES) & grepl(pattern = ".res",x =listeRES))
@@ -71,49 +79,62 @@ Etape9_PostTelemacPPutils=function()
           if (dim(Rel_Param_ext)[1]==1 & Rel_Param_ext[1]=="HWT25m_s"){cellsize=contour$Exzeco}
         }
         
-        ##### PPUTILS
+        ##### EXPORT RASTER VIA SCRIPTS TELEMAC/CARTINO2D (dans dsnlayerC)
         if (choix==1)
         {
-          # Pour voir les variables mais inutile
-          cmd=paste0(Bug_python," probe_fp.py -i ", paste0(dsnlayerC,"\\",listeRES[ires]))
-          print(cmd);system(cmd)
-          
-          Ligneprobe=readLines(con=file.path(dsnlayer,"Infos_PROBE_Putils.txt"))
-          nbreparam=as.numeric(str_split(Ligneprobe[1],":")[[1]][2])
-          NomParam=Ligneprobe[2:(nbreparam+1)]
-          
+          py_dir <- gsub("/", "\\\\", file.path(chem_routine, "C2D", "scripts_py"))
+          scan_out <- file.path(dsnlayerC, "scan_vars.txt")
+          py_scan <- paste0(
+            "python -c \"from data_manip.extraction.telemac_file import TelemacFile; ",
+            "tf=TelemacFile('", listeRES[ires], "'); ",
+            "print('  - Number of variables:', len(tf.varnames)); ",
+            "[print('            ' + v.ljust(16)) for v in tf.varnames]; ",
+            "tf.close()\" > scan_vars.txt"
+          )
+          run_telemac_py_bat(
+            file.path(dsnlayerC, "run_scan_vars.bat"),
+            py_scan
+          )
+          LigneScan <- readLines(con = scan_out)
+          idx_nvar <- which(regexpr(pattern = "  - Number of variables:", as.character(LigneScan)) > 0)
+          nbreparam <- as.numeric(str_split(LigneScan[idx_nvar], ":")[[1]][2])
+          NomParam <- substr(LigneScan[(idx_nvar + 1):(idx_nvar + nbreparam)], 13, 28)
+
           for (iparam in 1:nbreparam)
           {
-            extsortie=Rel_Param_ext[which(Rel_Param_ext[,2]==NomParam[iparam]),1] #2 pour pputils
-            nomsortieASC=paste0(dsnlayerC_,"\\",nomres,"_",extsortie,"_Brut.asc")
-            
+            extsortie <- Rel_Param_ext[which(Rel_Param_ext[, 3] == NomParam[iparam]), 1]
+            if (length(extsortie) == 0) next
+            nomsortieASC <- paste0(dsnlayerC_, "\\", nomres, "_", extsortie, "_Brut.asc")
+
             # modif en gpkg
-            nomsortieASCok=paste0(dsnlayerC_,"\\",nomres,"_",extsortie,".gpkg")
-            if (file.exists(nomsortieASC)==FALSE)
-            {       
-              if (file.exists(nomsortieASCok)==FALSE)
+            nomsortieASCok <- paste0(dsnlayerC_, "\\", nomres, "_", extsortie, ".gpkg")
+            if (file.exists(nomsortieASC) == FALSE)
+            {
+              if (file.exists(nomsortieASCok) == FALSE)
               {
-                
-                print(paste("Résolution Export:",cellsize))
-                if(TpsSortie>floor(TpsSortie)){
-                  TpsSortie_ <- as.integer(floor(TpsSortie+1))
-                }else{
+                print(paste("Résolution Export:", cellsize))
+                if (TpsSortie > floor(TpsSortie)) {
+                  TpsSortie_ <- as.integer(floor(TpsSortie + 1))
+                } else {
                   TpsSortie_ <- as.integer(TpsSortie)
                 }
-                
-                cmd=paste0(Bug_python," sel2asc_cerema.py -i ", paste0(dsnlayerC,"\\",listeRES[ires]),
-                           " -v ",iparam-1," -t ",TpsSortie_," -s ",cellsize," -o ",
-                           nomsortieASC)
-                print(cmd);system(cmd)
-                
-                #######################################################################
-                #######################################################################
-                
-              }else{
-                print(paste0('Déjà présent: ',nomsortieASCok))
+
+                cmd_asc <- paste0(
+                  "python ", shQuote(file.path(py_dir, "export_res_asc.py")),
+                  " -i ", listeRES[ires],
+                  " -v ", iparam - 1,
+                  " -t ", TpsSortie_,
+                  " -s ", cellsize,
+                  " -o ", shQuote(gsub("/", "\\\\", nomsortieASC)),
+                  ifelse(!use_py_gpu, " --cpu", "")
+                )
+                print(cmd_asc)
+                run_telemac_py_bat(file.path(dsnlayerC, "run_export_asc.bat"), cmd_asc)
+              } else {
+                print(paste0("Déjà présent: ", nomsortieASCok))
               }
-            }else{
-              print(paste0('Déjà présent: ',nomsortieASC))
+            } else {
+              print(paste0("Déjà présent: ", nomsortieASC))
             }
           }
         }
@@ -143,7 +164,20 @@ Etape9_PostTelemacPPutils=function()
           write(""                                                            , file = zzRV, append=T)
           write("cd %PATHEXEC%"                                               , file = zzRV, append=T)
           write(""                                                            , file = zzRV, append=T)
-          write(paste0("python %T2DEXEC% scan ",listeRES[ires], " > ",nomajeter), file = zzRV, append=T)
+          py_scan_aj <- paste0(
+            "python -c \"from data_manip.extraction.telemac_file import TelemacFile; ",
+            "tf=TelemacFile('", listeRES[ires], "'); ",
+            "d=tf.datetime; h=d[3] if 0<=d[3]<=23 else 0; ",
+            "print('  - Number of records:', tf.ntimestep); ",
+            "print('  - Number of variables:', len(tf.varnames)); ",
+            "[print('            ' + v.ljust(16)) for v in tf.varnames]; ",
+            "print(f'  - X range : [{tf.meshx.min()}, {tf.meshx.max()}]'); ",
+            "print(f'  - Y range : [{tf.meshy.min()}, {tf.meshy.max()}]'); ",
+            "print(f'  - Date:   {d[0]:04d}-{d[1]:02d}-{d[2]:02d} {h:02d}:{d[4]:02d}:{d[5]:02d}'); ",
+            "print(f'  - Time range: [{tf.times[0]}, {tf.times[-1]}]'); ",
+            "tf.close()\" > ", nomajeter
+          )
+          write(py_scan_aj, file = zzRV, append=T)
           write("exit /b 0"                                                   , file = zzRV, append=T)
           setwd(dsnlayerC)
           toto=system(zzRV)
@@ -298,9 +332,6 @@ Etape9_PostTelemacPPutils=function()
 Etape9_fn <- function(){
   tryCatch({          if (ETAPE[9] == 1)
   {
-    ##### interpolation des résultats avec Pputils
-    setwd(chemin_pputils)
-    
     Etape9_PostTelemacPPutils()
   }}, error = function(e) {skip_to_next <<- TRUE})
   
@@ -313,9 +344,6 @@ Etape9_fn <- function(){
 Etape9_fn_parallel <- function(){
   if (ETAPE[9] == 1)
   {
-    ##### interpolation des résultats avec Pputils
-    setwd(chemin_pputils)
-    
     Etape9_PostTelemacPPutils()
   }
 }
