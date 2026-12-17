@@ -190,7 +190,75 @@ c2d_vh_load_params <- function(chem_routine = NULL, param_file = NULL) {
   defaults
 }
 
-c2d_vh_select_res_scenarios <- function(dsnlayerC, titre_prefix = "Video / HTML") {
+c2d_vh_read_serafin_meta <- function(res_path) {
+  if (is.null(res_path) || !nzchar(res_path) || !file.exists(res_path)) return(NULL)
+  tryCatch({
+    fsize_bytes <- as.numeric(file.info(res_path)$size)
+    if (is.na(fsize_bytes) || fsize_bytes < 128) return(NULL)
+    con <- file(res_path, "rb")
+    on.exit(close(con), add = TRUE)
+
+    tlen <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+    if (length(tlen) == 0L || is.na(tlen) || tlen <= 0L || tlen > 1024L) return(NULL)
+    seek(con, where = as.numeric(tlen) + 4, origin = "current")
+
+    nbv_len <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+    nbv_vals <- readBin(con, "integer", n = 2L, size = 4L, endian = "big")
+    seek(con, where = 4, origin = "current")
+    nbv <- sum(nbv_vals)
+    if (is.na(nbv) || nbv <= 0L || nbv > 500L) return(NULL)
+
+    var_names <- character(nbv)
+    for (iv in seq_len(nbv)) {
+      vlen <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+      if (length(vlen) == 0L || is.na(vlen) || vlen <= 0L) return(NULL)
+      vraw <- readBin(con, "raw", n = vlen)
+      seek(con, where = 4, origin = "current")
+      n_keep <- min(16L, length(vraw))
+      vraw_16 <- vraw[seq_len(n_keep)]
+      vraw_16[vraw_16 == as.raw(0L)] <- charToRaw(" ")
+      var_names[iv] <- trimws(rawToChar(vraw_16))
+    }
+
+    plen <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+    iparam <- readBin(con, "integer", n = 10L, size = 4L, endian = "big")
+    seek(con, where = 4, origin = "current")
+    if (length(iparam) >= 10L && identical(iparam[10L], 1L)) {
+      dlen <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+      seek(con, where = as.numeric(dlen) + 4, origin = "current")
+    }
+
+    mlen <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+    mvals <- readBin(con, "integer", n = 4L, size = 4L, endian = "big")
+    seek(con, where = 4, origin = "current")
+    nelem <- as.numeric(mvals[1L])
+    npoin <- as.numeric(mvals[2L])
+    ndp   <- as.numeric(mvals[3L])
+    if (is.na(npoin) || npoin <= 0 || is.na(nelem) || nelem <= 0) return(NULL)
+
+    rec_ikle <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+    seek(con, where = as.numeric(rec_ikle) + 4, origin = "current")
+    rec_ipobo <- readBin(con, "integer", n = 1L, size = 4L, endian = "big")
+    seek(con, where = as.numeric(rec_ipobo) + 4, origin = "current")
+
+    rec_x <- as.numeric(readBin(con, "integer", n = 1L, size = 4L, endian = "big"))
+    if (rec_x < 0) rec_x <- rec_x + 4294967296
+    fsize <- as.integer(round(rec_x / npoin))
+    if (!(fsize %in% c(4L, 8L))) return(NULL)
+    seek(con, where = rec_x + 4, origin = "current")
+
+    rec_y <- as.numeric(readBin(con, "integer", n = 1L, size = 4L, endian = "big"))
+    if (rec_y < 0) rec_y <- rec_y + 4294967296
+    seek(con, where = rec_y + 4, origin = "current")
+
+    data_start <- seek(con)
+    frame_bytes <- (fsize + 8) + as.numeric(nbv) * (as.numeric(fsize) * npoin + 8)
+    n_frames <- as.integer(floor((fsize_bytes - data_start) / frame_bytes))
+    list(n_frames = n_frames, var_names = var_names, npoin = npoin, nelem = nelem, fsize = fsize)
+  }, error = function(e) NULL)
+}
+
+c2d_vh_select_res_scenarios <- function(dsnlayerC, titre_prefix = "Video / HTML", min_frames = 3L) {
   if (!dir.exists(dsnlayerC)) {
     cat("[Cartino2D Video/HTML] Dossier secteur introuvable :", dsnlayerC, "\n")
     return(character(0))
@@ -203,8 +271,22 @@ c2d_vh_select_res_scenarios <- function(dsnlayerC, titre_prefix = "Video / HTML"
   }
   ord <- order(basename(res_files))
   res_files <- res_files[ord]
-  labels <- basename(res_files)
 
+  metas <- lapply(res_files, c2d_vh_read_serafin_meta)
+  n_frames_vec <- vapply(metas, function(m) if (is.null(m)) 0L else as.integer(m$n_frames), integer(1L))
+  keep <- n_frames_vec >= as.integer(min_frames)
+  n_skip <- sum(!keep)
+  if (n_skip > 0L) {
+    cat("[Cartino2D Video/HTML]", n_skip, "fichier(s) .res ignore(s) (<= 2 pas de temps).\n")
+  }
+  res_files <- res_files[keep]
+  n_frames_vec <- n_frames_vec[keep]
+  if (length(res_files) == 0L) {
+    cat("[Cartino2D Video/HTML] Aucun fichier .res avec plus de 2 pas de temps dans :", dsnlayerC, "\n")
+    return(character(0))
+  }
+
+  labels <- sprintf("%s (%d pas)", basename(res_files), n_frames_vec)
   sel <- utils::select.list(
     labels,
     preselect = labels[1L],
@@ -377,9 +459,55 @@ c2d_vh_run_system_checked <- function(cmd, label, tag = "Cartino2D Video/HTML") 
   }
 }
 
+c2d_vh_resolve_alter_vars <- function(res_in, vars) {
+  meta <- c2d_vh_read_serafin_meta(res_in)
+  if (is.null(meta) || length(meta$var_names) == 0L) return(vars)
+
+  norm_fn <- function(s) trimws(gsub("[^a-z0-9]+", " ", tolower(as.character(s))))
+  avail_raw <- meta$var_names
+  avail_norm <- vapply(avail_raw, norm_fn, character(1L))
+
+  synonyms <- list(
+    c("WATER DEPTH", "HAUTEUR D EAU", "HAUTEUR EAU"),
+    c("SCALAR FLOWRATE", "DEBIT SCALAIRE", "DEBIT LINEIQUE", "MAX SCA FLOWRAT"),
+    c("FREE SURFACE", "SURFACE LIBRE", "COTE SURFACE LIBRE"),
+    c("BOTTOM", "FOND", "COTE DU FOND"),
+    c("ACC RUNOFF", "ACC. RUNOFF", "CUMULATED RUNOFF", "RUISSELLEMENT", "PLUIE NETTE", "NET RAINFALL")
+  )
+
+  matched <- character(0)
+  for (v in vars) {
+    vn <- norm_fn(v)
+    cands <- vn
+    for (grp in synonyms) {
+      grp_n <- vapply(grp, norm_fn, character(1L))
+      if (vn %in% grp_n) {
+        cands <- unique(c(cands, grp_n))
+        break
+      }
+    }
+    hit <- character(0)
+    for (cn in cands) {
+      idx <- which(avail_norm == cn)
+      if (length(idx) == 0L) idx <- which(grepl(cn, avail_norm, fixed = TRUE))
+      if (length(idx) > 0L) {
+        hit <- avail_raw[idx[1L]]
+        break
+      }
+    }
+    if (length(hit) > 0L && nzchar(hit)) {
+      matched <- c(matched, hit)
+    }
+  }
+  matched <- unique(matched)
+  if (length(matched) == 0L) return(vars)
+  matched
+}
+
 c2d_vh_run_alter <- function(res_in, out_dir_path, vars, telfile_cmd, env_bat = NULL, py_bin = NULL, tag = "Cartino2D Video/HTML") {
   res_light <- file.path(out_dir_path, paste0(tools::file_path_sans_ext(basename(res_in)), "_light.res"))
-  vars_arg  <- paste(vars, collapse = ",")
+  resolved_vars <- c2d_vh_resolve_alter_vars(res_in, vars)
+  vars_arg  <- paste(resolved_vars, collapse = ",")
   res_in_n  <- normalizePath(res_in, winslash = "/", mustWork = TRUE)
   res_out_n <- normalizePath(res_light, winslash = "/", mustWork = FALSE)
 

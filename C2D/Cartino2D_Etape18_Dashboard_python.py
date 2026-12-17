@@ -2,11 +2,12 @@
 
 import base64
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import html
 import json
 import math
 import os
+import re
 import sys
 import zlib
 
@@ -41,6 +42,15 @@ from Cartino2D_Etape17_Video_python import (
     sample_raster_at_points,
     try_match_variable_index,
 )
+
+
+def _dt_to_utc_epoch(dt):
+    """Return UTC Unix epoch seconds (integer) for naive/aware datetime."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return int(round(dt.replace(tzinfo=timezone.utc).timestamp()))
+    return int(round(dt.astimezone(timezone.utc).timestamp()))
 
 
 def transform_xy(xs, ys, src_epsg, dst_epsg):
@@ -511,6 +521,7 @@ def load_temporal_layers_rich(layers_cfg, polygons, crs_epsg, t0_dt):
                     "lat": round(float(lats[idx_p]), 6),
                     "lon": round(float(lons[idx_p]), 6),
                     "t_sec": round(float(t_sec_rel), 1),
+                    "t_utc_sec": _dt_to_utc_epoch(dt),
                     "dt_str": dt.strftime("%d/%m/%Y %H:%M"),
                     "attrs": attrs_list[idx_p],
                 }
@@ -647,6 +658,7 @@ def _export_chunk_worker(worker_args):
                     "idx": idx,
                     "t_sec": round(float(t_sec), 1),
                     "t_h": round(float(t_sec) / 3600.0, 4),
+                    "t_utc_sec": _dt_to_utc_epoch(dt_cur),
                     "dt_str": dt_str,
                 }
             )
@@ -818,6 +830,7 @@ def _export_webgl_chunk_worker(worker_args):
                     "idx": idx,
                     "t_sec": round(float(t_sec), 1),
                     "t_h": round(float(t_sec) / 3600.0, 4),
+                    "t_utc_sec": _dt_to_utc_epoch(dt_cur),
                     "dt_str": dt_str,
                 }
             )
@@ -961,10 +974,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     padding: 4px 10px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.2); pointer-events: none;
   }
   .map-legend {
-    position: absolute; bottom: 16px; right: 10px; z-index: 700;
+    position: absolute; top: 10px; right: 10px; z-index: 700;
     background: rgba(255, 255, 255, 0.94); color: #0f172a;
     border-radius: 6px; padding: 7px 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.25);
-    font-size: 11px; max-height: 55%; overflow-y: auto; border: 1px solid #cbd5e1;
+    font-size: 11px; max-height: 46%; overflow-y: auto; border: 1px solid #cbd5e1;
   }
   .leg-title { font-weight: 700; margin-bottom: 4px; font-size: 11.5px; }
   .leg-row { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; white-space: nowrap; }
@@ -999,13 +1012,58 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   }
   .ctrl-btn.primary { background: #0284c7; border-color: #38bdf8; font-weight: 700; min-width: 44px; }
   .ctrl-btn:hover { border-color: var(--accent); }
-  .timeline-box { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 200px; }
-  .timeline-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
-  .hyeto-box {
-    width: 340px; height: 92px; background: #fff; border-radius: 6px;
-    border: 1px solid var(--border); position: relative; flex-shrink: 0; overflow: hidden;
+  .timeline-box { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 240px; }
+  .timeline-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+  .win-box { display: inline-flex; align-items: center; gap: 5px; }
+  .win-box select { padding: 2px 6px; font-size: 11px; }
+
+  .hyeto-card {
+    position: absolute; bottom: 14px; right: 14px; z-index: 825;
+    width: 370px; background: rgba(255, 255, 255, 0.96); color: #0f172a;
+    border-radius: 7px; border: 1px solid #cbd5e1; box-shadow: 0 3px 12px rgba(0,0,0,0.28);
+    overflow: hidden; transition: width .15s ease;
   }
+  .hyeto-card.large { width: 590px; }
+  .hyeto-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 4px 8px; background: #f1f5f9; border-bottom: 1px solid #cbd5e1;
+    font-size: 11px; font-weight: 700; color: #0f172a;
+  }
+  .hyeto-hdr-btns { display: flex; gap: 4px; }
+  .mini-icon-btn {
+    background: #fff; color: #0f172a; border: 1px solid #94a3b8; border-radius: 4px;
+    padding: 1px 6px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .mini-icon-btn:hover { border-color: #0284c7; color: #0284c7; }
+  .hyeto-canvas-wrap { width: 100%; height: 128px; position: relative; }
+  .hyeto-card.large .hyeto-canvas-wrap { height: 235px; }
+  .hyeto-card.collapsed .hyeto-canvas-wrap { display: none; }
   #hyetoCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+  .ctrl-badge {
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 5px;
+    background: #0f172a; color: var(--muted); border: 1px solid var(--border);
+    transition: all .12s;
+  }
+  .ctrl-badge.active { background: #0284c7; color: #fff; border-color: #38bdf8; box-shadow: 0 0 8px rgba(56,189,248,0.45); }
+
+  .floating-popover {
+    position: absolute; top: 96px; right: 14px; z-index: 950;
+    background: rgba(30, 41, 59, 0.98); color: var(--text);
+    border: 1px solid var(--accent); border-radius: 8px; padding: 10px 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); min-width: 340px; max-width: 460px;
+    display: none; flex-direction: column; gap: 8px; font-size: 12px;
+  }
+  .floating-popover.open { display: flex; }
+  .pop-hdr { display: flex; justify-content: space-between; align-items: center; font-weight: 700; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+  .offset-row { display: grid; grid-template-columns: 1fr 78px 36px; gap: 6px; align-items: center; }
+  .offset-row input[type="number"] {
+    background: #0f172a; color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 3px 5px; font-size: 12px; width: 100%;
+  }
+  .eff-dt { grid-column: 1 / -1; font-size: 10.5px; color: var(--accent); font-family: "Consolas", monospace; margin-top: -4px; }
+  .export-progress-wrap { width: 100%; height: 8px; background: #0f172a; border-radius: 4px; overflow: hidden; border: 1px solid var(--border); }
+  .export-progress-bar { width: 0%; height: 100%; background: #38bdf8; transition: width .1s; }
 
   .rain-mini-card {
     position: absolute; bottom: 36px; left: 12px; z-index: 820;
@@ -1096,7 +1154,64 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="tb-group">
       <button class="tb-btn" id="btnFitZoom">Recadrer BV</button>
+      <span class="ctrl-badge" id="ctrlZoomBadge" title="Maintenir Ctrl + molette (ou +/-) pour un zoom fin par pas de 0.1">Zoom fin (Ctrl)</span>
+      <button class="tb-btn" id="btnTzMode" title="Basculer affichage UTC / Europe/Paris">Heure: UTC</button>
+      <button class="tb-btn" id="btnToggleOffsets" title="Decalage temporel independant par couche">Synchro / Offsets</button>
       <button class="tb-btn" id="btnToggleInterv">Interventions (<span id="intervCount">0</span>)</button>
+      <button class="tb-btn" id="btnExportVideo" title="Exporter la vue actuelle en video MP4/WebM">Exporter video</button>
+    </div>
+  </div>
+
+  <div class="floating-popover" id="offsetsPanel">
+    <div class="pop-hdr">
+      <span>Decalage temporel par couche (h)</span>
+      <div>
+        <button class="tb-btn" id="btnResetAllOffsets">0 h</button>
+        <button class="tb-btn" id="btnCloseOffsets">x</button>
+      </div>
+    </div>
+    <div class="offset-row">
+      <label for="offsetHydInput">Hydraulique (HSF / HWH)</label>
+      <input type="number" id="offsetHydInput" min="-12" max="12" step="0.25" value="0" />
+      <button class="tb-btn" data-reset-offset="hyd">0h</button>
+      <div class="eff-dt" id="effHydDt">Effectif : --</div>
+    </div>
+    <div class="offset-row">
+      <label for="offsetRainInput">Pluie / Runoff</label>
+      <input type="number" id="offsetRainInput" min="-12" max="12" step="0.25" value="0" />
+      <button class="tb-btn" data-reset-offset="rain">0h</button>
+      <div class="eff-dt" id="effRainDt">Effectif : --</div>
+    </div>
+    <div class="offset-row">
+      <label for="offsetObsInput">Observations / Interventions</label>
+      <input type="number" id="offsetObsInput" min="-12" max="12" step="0.25" value="0" />
+      <button class="tb-btn" data-reset-offset="obs">0h</button>
+      <div class="eff-dt" id="effObsDt">Effectif : --</div>
+    </div>
+  </div>
+
+  <div class="floating-popover" id="videoExportPanel">
+    <div class="pop-hdr">
+      <span>Exporter une video (vue &amp; zoom actuels)</span>
+      <button class="tb-btn" id="btnCloseVideoExport">x</button>
+    </div>
+    <div class="tb-group" style="justify-content:space-between;">
+      <span class="tb-label">Cadence (FPS) :</span>
+      <select id="exportFpsSelect">
+        <option value="2">2 fps</option>
+        <option value="5" selected>5 fps</option>
+        <option value="10">10 fps</option>
+        <option value="15">15 fps</option>
+      </select>
+    </div>
+    <div style="font-size:11px; color:var(--muted);">
+      Enregistre la fenetre debut -&gt; fin avec les panneaux visibles et le fond de carte.
+    </div>
+    <div class="export-progress-wrap"><div class="export-progress-bar" id="videoExportProgress"></div></div>
+    <div id="videoExportStatus" style="font-size:11px; color:var(--accent);">Pret</div>
+    <div class="tb-group" style="justify-content:flex-end;">
+      <button class="tb-btn" id="btnCancelVideoExport" style="display:none;">Annuler</button>
+      <button class="tb-btn active" id="btnStartVideoExport">Demarrer export</button>
     </div>
   </div>
 
@@ -1111,6 +1226,18 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
       </div>
       <div class="rain-mini-leg" id="rainMiniLegend"></div>
+    </div>
+    <div class="hyeto-card" id="hyetoCard">
+      <div class="hyeto-hdr">
+        <span>Hyetogramme (Brut Cyan / Net Magenta)</span>
+        <div class="hyeto-hdr-btns">
+          <button class="mini-icon-btn" id="btnHyetoSize" title="Agrandir / Reduire le hyetogramme">&#x2922;</button>
+          <button class="mini-icon-btn" id="btnHyetoToggle" title="Replier / Afficher le hyetogramme">&minus;</button>
+        </div>
+      </div>
+      <div class="hyeto-canvas-wrap" id="hyetoCanvasWrap">
+        <canvas id="hyetoCanvas" title="Cliquer pour sauter a un instant"></canvas>
+      </div>
     </div>
     <aside class="side-drawer collapsed" id="intervDrawer">
       <div class="side-hdr">
@@ -1131,13 +1258,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="timeline-box">
       <div class="timeline-meta">
+        <span class="win-box">Debut: <select id="winStartSelect"></select></span>
         <span id="frameCounter">Pas 1 / 1</span>
         <span id="hourCounter">t = 0.00 h</span>
+        <span class="win-box">Fin: <select id="winEndSelect"></select></span>
       </div>
       <input type="range" id="timeSlider" min="0" max="0" value="0" />
-    </div>
-    <div class="hyeto-box" id="hyetoBox" title="Cliquer pour sauter a un instant">
-      <canvas id="hyetoCanvas"></canvas>
     </div>
   </footer>
 </div>
@@ -1174,6 +1300,56 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   let meshOpacity = 0.35;
   let activeRainKey = "none";
   let rainTarget = "mini";
+  let offsetHydH = 0.0;
+  let offsetRainH = 0.0;
+  let offsetObsH = 0.0;
+  let tzMode = "utc";
+  let winStartIdx = 0;
+  let winEndIdx = Math.max(0, D.frames.length - 1);
+  let videoExportCancel = false;
+  let videoExportRunning = false;
+
+  const fmtUtc = new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "UTC", day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hour12: false
+  });
+  const fmtParis = new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Europe/Paris", day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hour12: false
+  });
+  function getFrameUtcSec(fr) {
+    if (!fr) return null;
+    if (typeof fr.t_utc_sec === "number") return fr.t_utc_sec;
+    if (typeof D.t0_utc_sec === "number") return D.t0_utc_sec + fr.t_sec;
+    return null;
+  }
+  function getPointUtcSec(pt) {
+    if (!pt) return null;
+    if (typeof pt.t_utc_sec === "number") return pt.t_utc_sec;
+    if (typeof D.t0_utc_sec === "number") return D.t0_utc_sec + pt.t_sec;
+    return null;
+  }
+  function formatUtcSec(utcSec, includeSuffix = true) {
+    if (utcSec === null || utcSec === undefined || !isFinite(utcSec)) return "--/--/---- --:--";
+    const txt = (tzMode === "utc" ? fmtUtc : fmtParis).format(new Date(utcSec * 1000)).replace(",", "");
+    return includeSuffix ? txt + (tzMode === "utc" ? " UTC" : " (Paris)") : txt;
+  }
+  function findNearestFrameIdx(targetSec) {
+    if (!D.frames.length) return 0;
+    let lo = 0, hi = D.frames.length - 1;
+    if (targetSec <= D.frames[lo].t_sec) return lo;
+    if (targetSec >= D.frames[hi].t_sec) return hi;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const vm = D.frames[mid].t_sec;
+      if (vm === targetSec) return mid;
+      if (vm < targetSec) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    if (lo >= D.frames.length) return D.frames.length - 1;
+    if (hi < 0) return 0;
+    return Math.abs(D.frames[lo].t_sec - targetSec) < Math.abs(D.frames[hi].t_sec - targetSec) ? lo : hi;
+  }
   let syncLock = false;
   let glReady = false;
   const glFrameCache = new Map();
@@ -1203,10 +1379,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     cvs.className = "gl-overlay";
     glPane.appendChild(cvs);
 
-    let gl = cvs.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
+    const glOpts = { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true };
+    let gl = cvs.getContext("webgl2", glOpts);
     let isWebGL2 = !!gl;
     if (!gl) {
-      gl = cvs.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false });
+      gl = cvs.getContext("webgl", glOpts);
       if (!gl || !gl.getExtension("OES_element_index_uint")) {
         return null;
       }
@@ -1453,6 +1630,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       maxNativeZoom: 19,
       maxZoom: key === "ign_plan_hd" || key === "ign_ortho" ? 21 : 20,
       opacity: basemapOpacity,
+      crossOrigin: "anonymous",
       attribution: key.startsWith("ign") ? "IGN" : "OSM"
     };
     if (key === "ign_plan_hd") opts.detectRetina = true;
@@ -1490,8 +1668,29 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       preferCanvas: true,
       zoomAnimation: false,
       fadeAnimation: false,
-      zoomSnap: 0.5
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 140,
+      wheelDebounceTime: 60
     });
+    const mapContainer = document.getElementById("map_" + k);
+    mapContainer.addEventListener("wheel", (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY < 0 ? 0.1 : -0.1;
+      const ll = m.mouseEventToLatLng(e);
+      m.setZoomAround(ll, m.getZoom() + step, { animate: false });
+    }, { passive: false, capture: true });
+    mapContainer.addEventListener("click", (e) => {
+      if (!e.ctrlKey) return;
+      const zBtn = e.target && e.target.closest ? e.target.closest(".leaflet-control-zoom-in, .leaflet-control-zoom-out") : null;
+      if (!zBtn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const isIn = zBtn.classList.contains("leaflet-control-zoom-in");
+      m.setZoom(m.getZoom() + (isIn ? 0.1 : -0.1), { animate: false });
+    }, true);
     m.createPane("rainPane");
     m.getPane("rainPane").style.zIndex = 350;
 
@@ -1519,13 +1718,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         const cm = L.circleMarker([pt.lat, pt.lon], {
           radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#e31a1c", fillOpacity: 0.95
         });
-        let pop = '<b>' + tl.nom + '</b><br/><b>Date :</b> ' + pt.dt_str;
-        if (pt.attrs) {
-          for (const [ak, av] of Object.entries(pt.attrs)) {
-            pop += '<br/><b>' + ak + ' :</b> ' + av;
-          }
-        }
-        cm.bindPopup(pop);
+        cm.bindPopup(() => buildMarkerPopupHtml(tl, pt));
         mPool.push({ marker: cm, pt: pt, tl: tl, visible: false, state: "" });
       }
     }
@@ -1552,8 +1745,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     syncLock = false;
   }
 
-  // Populate side interventions list
+  function buildMarkerPopupHtml(tl, pt) {
+    const uSec = getPointUtcSec(pt);
+    const dtTxt = uSec !== null ? formatUtcSec(uSec, true) : pt.dt_str;
+    let pop = '<b>' + tl.nom + '</b><br/><b>Date :</b> ' + dtTxt;
+    if (pt.attrs) {
+      for (const [ak, av] of Object.entries(pt.attrs)) {
+        pop += '<br/><b>' + ak + ' :</b> ' + av;
+      }
+    }
+    return pop;
+  }
+
+  // Populate side interventions list & window selectors
   const intervListEl = document.getElementById("intervList");
+  const intervRows = [];
   let totalInterv = 0;
   for (const tl of (D.temporal_layers || [])) {
     totalInterv += tl.points.length;
@@ -1561,13 +1767,13 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       const div = document.createElement("div");
       div.className = "interv-item";
       const summary = pt.attrs ? Object.values(pt.attrs).slice(0, 3).join(" | ") : "";
-      div.innerHTML = '<div class="interv-dt">' + pt.dt_str + '</div><div class="interv-sub">' + summary + '</div>';
+      const uSec = getPointUtcSec(pt);
+      const dtTxt = uSec !== null ? formatUtcSec(uSec, false) : pt.dt_str;
+      div.innerHTML = '<div class="interv-dt">' + dtTxt + '</div><div class="interv-sub">' + summary + '</div>';
+      const dtDiv = div.querySelector(".interv-dt");
+      intervRows.push({ el: dtDiv, pt: pt });
       div.onclick = () => {
-        let bestIdx = 0, bestDiff = Infinity;
-        D.frames.forEach((fr, fi) => {
-          const df = Math.abs(fr.t_sec - pt.t_sec);
-          if (df < bestDiff) { bestDiff = df; bestIdx = fi; }
-        });
+        const bestIdx = findNearestFrameIdx(pt.t_sec - offsetObsH * 3600);
         setFrame(bestIdx);
         syncLock = true;
         try {
@@ -1583,6 +1789,48 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     });
   }
   document.getElementById("intervCount").textContent = String(totalInterv);
+
+  const winStartSelect = document.getElementById("winStartSelect");
+  const winEndSelect = document.getElementById("winEndSelect");
+  function populateWindowSelects() {
+    const prevS = winStartIdx;
+    const prevE = winEndIdx;
+    winStartSelect.innerHTML = "";
+    winEndSelect.innerHTML = "";
+    D.frames.forEach((fr, fi) => {
+      const uSec = getFrameUtcSec(fr);
+      const lbl = uSec !== null ? formatUtcSec(uSec, false) : fr.dt_str;
+      const o1 = document.createElement("option");
+      o1.value = String(fi); o1.textContent = lbl;
+      winStartSelect.appendChild(o1);
+      const o2 = document.createElement("option");
+      o2.value = String(fi); o2.textContent = lbl;
+      winEndSelect.appendChild(o2);
+    });
+    winStartSelect.value = String(prevS);
+    winEndSelect.value = String(prevE);
+  }
+  populateWindowSelects();
+
+  function applyWindowBounds() {
+    slider.min = String(winStartIdx);
+    slider.max = String(winEndIdx);
+    winStartSelect.value = String(winStartIdx);
+    winEndSelect.value = String(winEndIdx);
+    if (curFrame < winStartIdx) setFrame(winStartIdx);
+    else if (curFrame > winEndIdx) setFrame(winEndIdx);
+    else drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+  }
+  winStartSelect.onchange = (e) => {
+    winStartIdx = parseInt(e.target.value, 10) || 0;
+    if (winStartIdx > winEndIdx) winEndIdx = winStartIdx;
+    applyWindowBounds();
+  };
+  winEndSelect.onchange = (e) => {
+    winEndIdx = parseInt(e.target.value, 10) || 0;
+    if (winEndIdx < winStartIdx) winStartIdx = winEndIdx;
+    applyWindowBounds();
+  };
 
   // Frame state & preloading cache
   let curFrame = 0;
@@ -1624,7 +1872,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   }
 
   const slider = document.getElementById("timeSlider");
-  slider.max = String(Math.max(0, D.frames.length - 1));
+  slider.min = String(winStartIdx);
+  slider.max = String(winEndIdx);
 
   function updateTemporalMarkers(tSec) {
     for (const k of tplKeys) {
@@ -1653,29 +1902,74 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
   }
 
-  function drawHyeto(curIdx) {
-    const box = document.getElementById("hyetoBox");
+  function drawHyeto(curIdx, hydIdx) {
+    const card = document.getElementById("hyetoCard");
     const H = D.hyeto;
-    if (!H || !D.frames.length) { box.style.display = "none"; return; }
+    const hasNet = !!(H && H.net_t_h && H.net_t_h.length);
+    const hasRaw = !!(H && H.raw_t_h && H.raw_t_h.length);
+    if (!H || (!hasNet && !hasRaw) || !D.frames.length) {
+      if (card) card.style.display = "none";
+      return;
+    }
+    if (card) card.style.display = "block";
+    if (card && card.classList.contains("collapsed")) return;
+
     const cvs = document.getElementById("hyetoCanvas");
-    const w = cvs.clientWidth || 340, h = cvs.clientHeight || 92;
+    const w = cvs.clientWidth || 370, h = cvs.clientHeight || 128;
     if (cvs.width !== w || cvs.height !== h) { cvs.width = w; cvs.height = h; }
     const ctx = cvs.getContext("2d");
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, w, h);
 
-    const pl = 28, pr = 28, pt = 14, pb = 14;
-    const pw = w - pl - pr, ph = h - pt - pb;
+    const pl = 40, pr = 40, pt = 14, pb = 10;
+    const pw = Math.max(10, w - pl - pr), ph = Math.max(10, h - pt - pb);
     const maxT = Math.max(1e-3, D.frames[D.frames.length - 1].t_h);
     const maxInt = Math.max(5, ...(H.raw_int || [0]), ...(H.net_int || [0])) * 1.15;
     const maxCum = Math.max(5, ...(H.raw_cum || [0]), ...(H.net_cum || [0])) * 1.15;
+    const netLimIdx = (typeof hydIdx === "number" ? hydIdx : curIdx);
 
-    ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
+    // Subtle shading outside selected start/end window
+    if (winStartIdx > 0 || winEndIdx < D.frames.length - 1) {
+      const wsX = pl + (D.frames[winStartIdx].t_h / maxT) * pw;
+      const weX = pl + (D.frames[winEndIdx].t_h / maxT) * pw;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.08)";
+      if (wsX > pl) ctx.fillRect(pl, pt, wsX - pl, ph);
+      if (weX < pl + pw) ctx.fillRect(weX, pt, (pl + pw) - weX, ph);
+    }
+
+    // Horizontal gridlines & Y-axis ticks (no X time ticks)
+    const nTicks = card && card.classList.contains("large") ? 4 : 3;
+    ctx.font = "9px Consolas, monospace";
+    ctx.textBaseline = "middle";
+    for (let ti = 0; ti <= nTicks; ti++) {
+      const frac = ti / nTicks;
+      const yy = pt + frac * ph;
+      ctx.strokeStyle = ti === 0 || ti === nTicks ? "#cbd5e1" : "#f1f5f9";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(pl, yy); ctx.lineTo(pl + pw, yy); ctx.stroke();
+
+      // Left Y: inverted intensity (0 at top, maxInt at bottom)
+      const intVal = frac * maxInt;
+      ctx.fillStyle = "#0369a1";
+      ctx.textAlign = "right";
+      ctx.fillText(intVal >= 10 ? String(Math.round(intVal)) : intVal.toFixed(1), pl - 4, yy);
+
+      // Right Y: cumulated mm (maxCum at top, 0 at bottom)
+      const cumVal = (1.0 - frac) * maxCum;
+      ctx.fillStyle = "#6b21a8";
+      ctx.textAlign = "left";
+      ctx.fillText(cumVal >= 10 ? String(Math.round(cumVal)) : cumVal.toFixed(1), pl + pw + 4, yy);
+    }
+    ctx.fillStyle = "#0369a1"; ctx.font = "bold 8.5px sans-serif";
+    ctx.textAlign = "left"; ctx.fillText("mm/h", 2, 7);
+    ctx.fillStyle = "#6b21a8"; ctx.textAlign = "right"; ctx.fillText("mm", w - 2, 7);
+
+    ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
     ctx.strokeRect(pl, pt, pw, ph);
 
     // Inverted raw bars (#00D8FF)
-    if (H.raw_t_h && H.raw_t_h.length) {
+    if (hasRaw) {
       const bw = Math.max(2, (pw / Math.max(8, H.raw_t_h.length)) * 0.85);
       ctx.fillStyle = "rgba(0, 216, 255, 0.78)";
       for (let i = 0; i < H.raw_t_h.length; i++) {
@@ -1685,11 +1979,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         ctx.fillRect(x - bw * 0.5, pt, bw, bh);
       }
     }
-    // Inverted net bars up to curIdx (#A020F0)
-    if (H.net_t_h && H.net_t_h.length) {
+    // Inverted net bars up to netLimIdx (#A020F0)
+    if (hasNet) {
       const bw = Math.max(2, (pw / Math.max(8, H.net_t_h.length)) * 0.85);
       ctx.fillStyle = "rgba(160, 32, 240, 0.82)";
-      const lim = Math.min(curIdx + 1, H.net_t_h.length);
+      const lim = Math.min(netLimIdx + 1, H.net_t_h.length);
       for (let i = 0; i < lim; i++) {
         const x = pl + (H.net_t_h[i] / maxT) * pw;
         const bh = (H.net_int[i] / maxInt) * ph;
@@ -1697,8 +1991,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
     // Cumulated raw curve
-    if (H.raw_t_h && H.raw_cum && H.raw_t_h.length) {
-      ctx.strokeStyle = "#0099CC"; ctx.lineWidth = 1.4; ctx.beginPath();
+    if (hasRaw && H.raw_cum) {
+      ctx.strokeStyle = "#0099CC"; ctx.lineWidth = 1.5; ctx.beginPath();
       let started = false;
       for (let i = 0; i < H.raw_t_h.length; i++) {
         if (H.raw_t_h[i] > maxT) continue;
@@ -1708,10 +2002,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
       ctx.stroke();
     }
-    // Cumulated net curve up to curIdx
-    if (H.net_t_h && H.net_cum && H.net_t_h.length) {
-      ctx.strokeStyle = "#7A1FA2"; ctx.lineWidth = 1.6; ctx.beginPath();
-      const lim = Math.min(curIdx + 1, H.net_t_h.length);
+    // Cumulated net curve up to netLimIdx
+    if (hasNet && H.net_cum) {
+      ctx.strokeStyle = "#7A1FA2"; ctx.lineWidth = 1.8; ctx.beginPath();
+      const lim = Math.min(netLimIdx + 1, H.net_t_h.length);
       for (let i = 0; i < lim; i++) {
         const x = pl + (H.net_t_h[i] / maxT) * pw;
         const y = pt + ph - (H.net_cum[i] / maxCum) * ph;
@@ -1721,28 +2015,55 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     // Live red cursor
     const cx = pl + (D.frames[curIdx].t_h / maxT) * pw;
-    ctx.strokeStyle = "#e31a1c"; ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "#e31a1c"; ctx.lineWidth = 1.8;
     ctx.beginPath(); ctx.moveTo(cx, pt); ctx.lineTo(cx, pt + ph); ctx.stroke();
+  }
 
-    ctx.fillStyle = "#0f172a"; ctx.font = "bold 9px sans-serif";
-    ctx.fillText("Hyetogramme (Brut Cyan / Net Magenta)", pl, 10);
+  function updateEffectiveTimesDisplay(fr, hydIdx, rainIdx, obsSec) {
+    const baseUtc = getFrameUtcSec(fr);
+    const effHydEl = document.getElementById("effHydDt");
+    const effRainEl = document.getElementById("effRainDt");
+    const effObsEl = document.getElementById("effObsDt");
+    const hydFr = D.frames[hydIdx] || fr;
+    const rainFr = D.frames[rainIdx] || fr;
+    if (effHydEl) {
+      const hUtc = getFrameUtcSec(hydFr);
+      effHydEl.textContent = "Effectif : " + (hUtc !== null ? formatUtcSec(hUtc, true) : hydFr.dt_str) +
+        " (pas " + (hydIdx + 1) + ")";
+    }
+    if (effRainEl) {
+      const rUtc = getFrameUtcSec(rainFr);
+      effRainEl.textContent = "Effectif : " + (rUtc !== null ? formatUtcSec(rUtc, true) : rainFr.dt_str) +
+        " (pas " + (rainIdx + 1) + ")";
+    }
+    if (effObsEl) {
+      const oUtc = baseUtc !== null ? baseUtc + offsetObsH * 3600 : null;
+      effObsEl.textContent = "Effectif : " + (oUtc !== null ? formatUtcSec(oUtc, true) : ("t = " + (obsSec / 3600).toFixed(2) + " h"));
+    }
   }
 
   async function setFrame(idx) {
     if (!D.frames.length) return;
-    curFrame = Math.max(0, Math.min(idx, D.frames.length - 1));
+    curFrame = Math.max(winStartIdx, Math.min(idx, winEndIdx));
     const fr = D.frames[curFrame];
+    const tRefSec = fr.t_sec;
+    const hydIdx = offsetHydH === 0 ? curFrame : findNearestFrameIdx(tRefSec + offsetHydH * 3600);
+    const rainIdx = offsetRainH === 0 ? curFrame : findNearestFrameIdx(tRefSec + offsetRainH * 3600);
+    const obsTSec = tRefSec + offsetObsH * 3600;
+
     slider.value = String(curFrame);
-    document.getElementById("timeDisplay").textContent = fr.dt_str;
+    const refUtc = getFrameUtcSec(fr);
+    document.getElementById("timeDisplay").textContent = refUtc !== null ? formatUtcSec(refUtc, true) : fr.dt_str;
     document.getElementById("frameCounter").textContent = "Pas " + (curFrame + 1) + " / " + D.frames.length;
     document.getElementById("hourCounter").textContent = "t = " + fr.t_h.toFixed(2) + " h";
+    updateEffectiveTimesDisplay(fr, hydIdx, rainIdx, obsTSec);
 
     for (const k of tplKeys) {
       if (isWebGL && glReady && glState[k]) {
-        const cacheKey = k + "_" + curFrame;
+        const cacheKey = k + "_" + hydIdx;
         let arr = glFrameCache.get(cacheKey);
-        if (!arr && D.webgl.frames[k] && D.webgl.frames[k][curFrame]) {
-          arr = await inflateZlibB64(D.webgl.frames[k][curFrame]);
+        if (!arr && D.webgl.frames[k] && D.webgl.frames[k][hydIdx]) {
+          arr = await inflateZlibB64(D.webgl.frames[k][hydIdx]);
           glFrameCache.set(cacheKey, arr);
         }
         if (arr) {
@@ -1752,7 +2073,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           drawWebGL(k);
         }
       } else if (!isWebGL) {
-        const url = frameUrl(k, curFrame, D.templates[k].dir);
+        const url = frameUrl(k, hydIdx, D.templates[k].dir);
         const act = ovActive[k];
         const stby = ovStandby[k];
         if (stby) {
@@ -1771,7 +2092,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         (rainTarget === "both" || rainTarget === k)
       );
       if (showRainOnK) {
-        const rUrl = frameUrl(activeRainKey, curFrame, D.rain_layers[activeRainKey].dir);
+        const rUrl = frameUrl(activeRainKey, rainIdx, D.rain_layers[activeRainKey].dir);
         const rAct = rainActive[k];
         const rStby = rainStandby[k];
         if (rStby) {
@@ -1787,18 +2108,18 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
     if (activeRainKey !== "none" && D.rain_layers && D.rain_layers[activeRainKey] && rainTarget === "mini") {
-      rainMiniImg.src = frameUrl(activeRainKey, curFrame, D.rain_layers[activeRainKey].dir);
+      rainMiniImg.src = frameUrl(activeRainKey, rainIdx, D.rain_layers[activeRainKey].dir);
     }
-    updateTemporalMarkers(fr.t_sec);
-    drawHyeto(curFrame);
-    preloadAround(curFrame);
+    updateTemporalMarkers(obsTSec);
+    drawHyeto(curFrame, hydIdx);
+    preloadAround(hydIdx);
   }
 
   function startTimer() {
     stopTimer();
     const intervalMs = Math.max(40, Math.round(1000 / ((D.fps_defaut || 5) * speedMul)));
     timerId = setInterval(() => {
-      const nxt = curFrame + 1 < D.frames.length ? curFrame + 1 : 0;
+      const nxt = curFrame + 1 <= winEndIdx ? curFrame + 1 : winStartIdx;
       setFrame(nxt);
     }, intervalMs);
   }
@@ -1812,8 +2133,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   }
 
   document.getElementById("btnPlay").onclick = togglePlay;
-  document.getElementById("btnFirst").onclick = () => setFrame(0);
-  document.getElementById("btnLast").onclick = () => setFrame(D.frames.length - 1);
+  document.getElementById("btnFirst").onclick = () => setFrame(winStartIdx);
+  document.getElementById("btnLast").onclick = () => setFrame(winEndIdx);
   document.getElementById("btnPrev").onclick = () => setFrame(curFrame - 1);
   document.getElementById("btnNext").onclick = () => setFrame(curFrame + 1);
   slider.oninput = () => setFrame(parseInt(slider.value, 10));
@@ -1977,23 +2298,373 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   document.getElementById("hyetoCanvas").onclick = (e) => {
     if (!D.frames.length) return;
     const rect = e.target.getBoundingClientRect();
-    const pl = 28, pr = 28, pw = Math.max(1, rect.width - pl - pr);
+    const pl = 40, pr = 40, pw = Math.max(1, rect.width - pl - pr);
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - pl) / pw));
     const maxT = D.frames[D.frames.length - 1].t_h;
     const targetH = ratio * maxT;
-    let best = 0, bestDiff = Infinity;
-    D.frames.forEach((fr, fi) => {
-      const df = Math.abs(fr.t_h - targetH);
+    let best = winStartIdx, bestDiff = Infinity;
+    for (let fi = winStartIdx; fi <= winEndIdx; fi++) {
+      const df = Math.abs(D.frames[fi].t_h - targetH);
       if (df < bestDiff) { bestDiff = df; best = fi; }
-    });
+    }
     setFrame(best);
   };
 
+  // Hyetograph resize & collapse
+  const hyetoCard = document.getElementById("hyetoCard");
+  document.getElementById("btnHyetoSize").onclick = () => {
+    hyetoCard.classList.toggle("large");
+    drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+  };
+  document.getElementById("btnHyetoToggle").onclick = () => {
+    const collapsed = hyetoCard.classList.toggle("collapsed");
+    document.getElementById("btnHyetoToggle").innerHTML = collapsed ? "+" : "&minus;";
+    if (!collapsed) drawHyeto(curFrame, findNearestFrameIdx(D.frames[curFrame].t_sec + offsetHydH * 3600));
+  };
+
+  // UTC <-> Europe/Paris toggle
+  const btnTzMode = document.getElementById("btnTzMode");
+  btnTzMode.onclick = () => {
+    tzMode = tzMode === "utc" ? "paris" : "utc";
+    btnTzMode.textContent = tzMode === "utc" ? "Heure: UTC" : "Heure: Paris";
+    btnTzMode.classList.toggle("active", tzMode === "paris");
+    populateWindowSelects();
+    for (const row of intervRows) {
+      const uSec = getPointUtcSec(row.pt);
+      row.el.textContent = uSec !== null ? formatUtcSec(uSec, false) : row.pt.dt_str;
+    }
+    setFrame(curFrame);
+  };
+
+  // Ctrl fine zoom badge
+  const ctrlBadge = document.getElementById("ctrlZoomBadge");
   window.addEventListener("keydown", (e) => {
-    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
-    else if (e.code === "ArrowRight") setFrame(curFrame + 1);
-    else if (e.code === "ArrowLeft") setFrame(curFrame - 1);
+    if (e.key === "Control" || e.ctrlKey) ctrlBadge.classList.add("active");
+    if (e.code === "Space" && !e.target.matches("input,select,textarea")) { e.preventDefault(); togglePlay(); }
+    else if (e.code === "ArrowRight" && !e.target.matches("input,select")) setFrame(curFrame + 1);
+    else if (e.code === "ArrowLeft" && !e.target.matches("input,select")) setFrame(curFrame - 1);
   });
+  window.addEventListener("keyup", (e) => {
+    if (!e.ctrlKey) ctrlBadge.classList.remove("active");
+  });
+  window.addEventListener("blur", () => ctrlBadge.classList.remove("active"));
+
+  // Independent layer offsets panel
+  const offsetsPanel = document.getElementById("offsetsPanel");
+  const videoExportPanel = document.getElementById("videoExportPanel");
+  const offsetHydInput = document.getElementById("offsetHydInput");
+  const offsetRainInput = document.getElementById("offsetRainInput");
+  const offsetObsInput = document.getElementById("offsetObsInput");
+  document.getElementById("btnToggleOffsets").onclick = () => {
+    videoExportPanel.classList.remove("open");
+    offsetsPanel.classList.toggle("open");
+  };
+  document.getElementById("btnCloseOffsets").onclick = () => offsetsPanel.classList.remove("open");
+
+  function syncOffsetsFromInputs() {
+    offsetHydH = Math.max(-12, Math.min(12, parseFloat(offsetHydInput.value) || 0));
+    offsetRainH = Math.max(-12, Math.min(12, parseFloat(offsetRainInput.value) || 0));
+    offsetObsH = Math.max(-12, Math.min(12, parseFloat(offsetObsInput.value) || 0));
+    const anyActive = (offsetHydH !== 0 || offsetRainH !== 0 || offsetObsH !== 0);
+    document.getElementById("btnToggleOffsets").classList.toggle("active", anyActive);
+    setFrame(curFrame);
+  }
+  offsetHydInput.oninput = syncOffsetsFromInputs;
+  offsetRainInput.oninput = syncOffsetsFromInputs;
+  offsetObsInput.oninput = syncOffsetsFromInputs;
+  document.querySelectorAll("[data-reset-offset]").forEach((btn) => {
+    btn.onclick = () => {
+      const k = btn.getAttribute("data-reset-offset");
+      if (k === "hyd") offsetHydInput.value = "0";
+      else if (k === "rain") offsetRainInput.value = "0";
+      else if (k === "obs") offsetObsInput.value = "0";
+      syncOffsetsFromInputs();
+    };
+  });
+  document.getElementById("btnResetAllOffsets").onclick = () => {
+    offsetHydInput.value = "0"; offsetRainInput.value = "0"; offsetObsInput.value = "0";
+    syncOffsetsFromInputs();
+  };
+
+  // In-browser canvas + MediaRecorder video export
+  document.getElementById("btnExportVideo").onclick = () => {
+    offsetsPanel.classList.remove("open");
+    videoExportPanel.classList.toggle("open");
+  };
+  document.getElementById("btnCloseVideoExport").onclick = () => {
+    if (!videoExportRunning) videoExportPanel.classList.remove("open");
+  };
+  document.getElementById("btnCancelVideoExport").onclick = () => {
+    videoExportCancel = true;
+  };
+
+  function waitMs(ms) { return new Promise((res) => setTimeout(res, ms)); }
+  function nextAnimFrame() { return new Promise((res) => requestAnimationFrame(() => res())); }
+
+  function drawLegendCardCanvas(ctx, x, y, titleTxt, legendItems, temporalLayers) {
+    const lineH = 14, pad = 8;
+    const rows = (legendItems || []).slice(0, 14);
+    const tlCount = (temporalLayers || []).length;
+    const boxW = 178;
+    const boxH = pad * 2 + 16 + (rows.length + tlCount) * lineH;
+    ctx.save();
+    ctx.fillStyle = "rgba(255,255,255,0.93)";
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1;
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.strokeRect(x, y, boxW, boxH);
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "bold 10.5px sans-serif";
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    ctx.fillText(String(titleTxt || "").slice(0, 26), x + pad, y + pad);
+    let cy = y + pad + 16;
+    ctx.font = "10px sans-serif";
+    for (const item of rows) {
+      ctx.fillStyle = item.color;
+      ctx.fillRect(x + pad, cy + 2, 12, 9);
+      ctx.strokeStyle = "#555"; ctx.strokeRect(x + pad, cy + 2, 12, 9);
+      ctx.fillStyle = "#0f172a";
+      ctx.fillText(String(item.label || "").slice(0, 22), x + pad + 17, cy);
+      cy += lineH;
+    }
+    for (const tl of (temporalLayers || [])) {
+      ctx.fillStyle = "#e31a1c"; ctx.beginPath(); ctx.arc(x + pad + 5, cy + 6, 4, 0, Math.PI * 2); ctx.fill();
+      if (tl.mode === "rouge_puis_vert") {
+        ctx.fillStyle = "#33a02c"; ctx.beginPath(); ctx.arc(x + pad + 14, cy + 6, 3, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = "#0f172a";
+      ctx.fillText(String(tl.nom || "").slice(0, 20), x + pad + 21, cy);
+      cy += lineH;
+    }
+    ctx.restore();
+  }
+
+  function composeDashboardToCanvas(compCvs) {
+    const ctx = compCvs.getContext("2d");
+    const appW = compCvs.width, appH = compCvs.height;
+    const topH = 56;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, appW, appH);
+
+    // Top banner
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, appW, topH);
+    ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, topH); ctx.lineTo(appW, topH); ctx.stroke();
+
+    const logoImg = document.querySelector("#logoWrap img");
+    if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
+      const lh = 40, lw = (logoImg.naturalWidth / logoImg.naturalHeight) * lh;
+      try { ctx.drawImage(logoImg, 12, 8, lw, lh); } catch (e) {}
+    }
+    const titleLines = String(D.titre_evt || "Cartino2D").split("\n").slice(0, 3);
+    ctx.fillStyle = "#0f172a"; ctx.font = "bold 12px sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    titleLines.forEach((ln, li) => {
+      const yPos = topH * 0.5 + (li - (titleLines.length - 1) * 0.5) * 15;
+      ctx.fillText(ln, appW * 0.5, yPos);
+    });
+    const tTxt = document.getElementById("timeDisplay").textContent || "";
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(appW - 196, 12, 184, 32);
+    ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px Consolas, monospace";
+    ctx.textAlign = "center"; ctx.fillText(tTxt, appW - 104, 28);
+
+    // Map panes
+    const wsEl = document.querySelector(".workspace");
+    const wsRect = wsEl.getBoundingClientRect();
+    const scaleX = appW / Math.max(1, wsRect.width);
+    const scaleY = (appH - topH) / Math.max(1, wsRect.height);
+
+    const visKeys = tplKeys.filter((k) => !document.getElementById("pane_" + k).classList.contains("hidden"));
+    for (const k of visKeys) {
+      const paneEl = document.getElementById("pane_" + k);
+      const mapEl = document.getElementById("map_" + k);
+      const pr = paneEl.getBoundingClientRect();
+      const px = (pr.left - wsRect.left) * scaleX;
+      const py = topH + (pr.top - wsRect.top) * scaleY;
+      const pw = pr.width * scaleX;
+      const ph = pr.height * scaleY;
+
+      ctx.save();
+      ctx.beginPath(); ctx.rect(px, py, pw, ph); ctx.clip();
+      ctx.fillStyle = "#f8fafc"; ctx.fillRect(px, py, pw, ph);
+
+      // Tiles
+      const mr = mapEl.getBoundingClientRect();
+      const tiles = mapEl.querySelectorAll("img.leaflet-tile-loaded");
+      ctx.globalAlpha = basemapOpacity;
+      ctx.filter = basemapBW ? "grayscale(100%) brightness(108%) contrast(92%)" : "none";
+      tiles.forEach((tile) => {
+        if (!tile.complete || tile.naturalWidth <= 0) return;
+        const tr = tile.getBoundingClientRect();
+        try {
+          ctx.drawImage(tile, px + (tr.left - mr.left) * scaleX, py + (tr.top - mr.top) * scaleY, tr.width * scaleX, tr.height * scaleY);
+        } catch (e) {}
+      });
+      ctx.filter = "none"; ctx.globalAlpha = 1.0;
+
+      // Rain overlay if rendered on this map
+      const rAct = rainActive[k];
+      if (rAct && rAct._image && rAct._image.style.opacity !== "0" && rAct._image.complete && rAct._image.naturalWidth > 0) {
+        const rr = rAct._image.getBoundingClientRect();
+        ctx.globalAlpha = parseFloat(rAct._image.style.opacity) || 0.62;
+        try { ctx.drawImage(rAct._image, px + (rr.left - mr.left) * scaleX, py + (rr.top - mr.top) * scaleY, rr.width * scaleX, rr.height * scaleY); } catch (e) {}
+        ctx.globalAlpha = 1.0;
+      }
+
+      // Hydraulic layer (WebGL canvas or PNG overlay)
+      if (isWebGL && glState[k] && glState[k].cvs) {
+        try { ctx.drawImage(glState[k].cvs, px, py, pw, ph); } catch (e) {}
+      } else if (!isWebGL && ovActive[k] && ovActive[k]._image && ovActive[k]._image.complete && ovActive[k]._image.naturalWidth > 0) {
+        const or = ovActive[k]._image.getBoundingClientRect();
+        ctx.globalAlpha = currentOpacity;
+        try { ctx.drawImage(ovActive[k]._image, px + (or.left - mr.left) * scaleX, py + (or.top - mr.top) * scaleY, or.width * scaleX, or.height * scaleY); } catch (e) {}
+        ctx.globalAlpha = 1.0;
+      }
+
+      // Basin contours projected
+      ctx.strokeStyle = "#111827"; ctx.lineWidth = 1.8;
+      for (const ring of (D.valid_zone_rings || [])) {
+        if (!ring.length) continue;
+        ctx.beginPath();
+        ring.forEach((pt, ri) => {
+          const cpt = maps[k].latLngToContainerPoint(pt);
+          const cx = px + cpt.x * scaleX, cy = py + cpt.y * scaleY;
+          if (ri === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+        });
+        ctx.closePath(); ctx.stroke();
+      }
+
+      // Visible temporal points
+      for (const item of (markerPools[k] || [])) {
+        if (!item.visible) continue;
+        const cpt = maps[k].latLngToContainerPoint([item.pt.lat, item.pt.lon]);
+        const mx = px + cpt.x * scaleX, my = py + cpt.y * scaleY;
+        const isGreen = item.state === "green";
+        ctx.fillStyle = isGreen ? "#33a02c" : "#e31a1c";
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = isGreen ? 1.0 : 1.5;
+        ctx.beginPath(); ctx.arc(mx, my, isGreen ? 4 : 6.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+
+      // Badge & Legend
+      ctx.fillStyle = "rgba(15,23,42,0.85)";
+      ctx.fillRect(px + 12, py + 10, 50, 22);
+      ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(k, px + 37, py + 21);
+
+      drawLegendCardCanvas(ctx, px + pw - 188, py + 10, D.templates[k].title, D.templates[k].legend, D.temporal_layers);
+      ctx.restore();
+    }
+
+    // Rain miniature card
+    if (rainMiniCard.style.display !== "none" && rainMiniImg.complete && rainMiniImg.naturalWidth > 0) {
+      const rmR = rainMiniCard.getBoundingClientRect();
+      const rx = (rmR.left - wsRect.left) * scaleX, ry = topH + (rmR.top - wsRect.top) * scaleY;
+      ctx.fillStyle = "rgba(255,255,255,0.95)";
+      ctx.fillRect(rx, ry, rmR.width * scaleX, rmR.height * scaleY);
+      ctx.strokeStyle = "#cbd5e1"; ctx.strokeRect(rx, ry, rmR.width * scaleX, rmR.height * scaleY);
+      const biR = rainMiniBox.getBoundingClientRect();
+      try {
+        ctx.drawImage(rainMiniImg, (biR.left - wsRect.left) * scaleX, topH + (biR.top - wsRect.top) * scaleY, biR.width * scaleX, biR.height * scaleY);
+      } catch (e) {}
+    }
+
+    // Hyetograph floating card
+    if (hyetoCard && hyetoCard.style.display !== "none" && !hyetoCard.classList.contains("collapsed")) {
+      const hyR = hyetoCard.getBoundingClientRect();
+      const hcCvs = document.getElementById("hyetoCanvas");
+      const hx = (hyR.left - wsRect.left) * scaleX, hy = topH + (hyR.top - wsRect.top) * scaleY;
+      ctx.fillStyle = "#fff"; ctx.fillRect(hx, hy, hyR.width * scaleX, hyR.height * scaleY);
+      ctx.strokeStyle = "#cbd5e1"; ctx.strokeRect(hx, hy, hyR.width * scaleX, hyR.height * scaleY);
+      const hWrap = document.getElementById("hyetoCanvasWrap").getBoundingClientRect();
+      try {
+        ctx.drawImage(hcCvs, (hWrap.left - wsRect.left) * scaleX, topH + (hWrap.top - wsRect.top) * scaleY, hWrap.width * scaleX, hWrap.height * scaleY);
+      } catch (e) {}
+    }
+  }
+
+  document.getElementById("btnStartVideoExport").onclick = async () => {
+    if (videoExportRunning || !D.frames.length) return;
+    if (typeof MediaRecorder === "undefined" || !HTMLCanvasElement.prototype.captureStream) {
+      alert("Ce navigateur ne supporte pas MediaRecorder / captureStream pour l'export video.");
+      return;
+    }
+    if (playing) togglePlay();
+    videoExportRunning = true;
+    videoExportCancel = false;
+
+    const btnStart = document.getElementById("btnStartVideoExport");
+    const btnCancel = document.getElementById("btnCancelVideoExport");
+    const statusEl = document.getElementById("videoExportStatus");
+    const progEl = document.getElementById("videoExportProgress");
+    btnStart.disabled = true; btnCancel.style.display = "inline-block";
+
+    const exportFps = Math.max(1, parseInt(document.getElementById("exportFpsSelect").value, 10) || 5);
+    const appRect = document.querySelector(".workspace").getBoundingClientRect();
+    const outW = Math.max(640, Math.floor(appRect.width / 2) * 2);
+    const outH = Math.max(360, Math.floor((appRect.height + 56) / 2) * 2);
+
+    const compCvs = document.createElement("canvas");
+    compCvs.width = outW; compCvs.height = outH;
+
+    const mimeCandidates = [
+      "video/mp4;codecs=avc1.42E01E",
+      "video/mp4",
+      "video/webm;codecs=vp9",
+      "video/webm;codecs=vp8",
+      "video/webm"
+    ];
+    let chosenMime = "";
+    for (const mc of mimeCandidates) {
+      if (MediaRecorder.isTypeSupported(mc)) { chosenMime = mc; break; }
+    }
+    const ext = chosenMime.includes("mp4") ? "mp4" : "webm";
+    const stream = compCvs.captureStream(exportFps);
+    const chunks = [];
+    const rec = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 } : undefined);
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    const stoppedPromise = new Promise((res) => { rec.onstop = res; });
+
+    rec.start();
+    const total = Math.max(1, winEndIdx - winStartIdx + 1);
+    const frameWaitMs = Math.max(40, Math.round(1000 / exportFps));
+    try {
+      for (let fi = winStartIdx; fi <= winEndIdx; fi++) {
+        if (videoExportCancel) break;
+        await setFrame(fi);
+        await nextAnimFrame();
+        await nextAnimFrame();
+        composeDashboardToCanvas(compCvs);
+        const done = fi - winStartIdx + 1;
+        progEl.style.width = Math.round((done / total) * 100) + "%";
+        statusEl.textContent = "Capture " + done + " / " + total + " (" + ext.toUpperCase() + ")";
+        await waitMs(frameWaitMs);
+      }
+    } finally {
+      rec.stop();
+      await stoppedPromise;
+      videoExportRunning = false;
+      btnStart.disabled = false;
+      btnCancel.style.display = "none";
+      if (!videoExportCancel && chunks.length) {
+        const blob = new Blob(chunks, { type: chosenMime || ("video/" + ext) });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "cartino2d_dashboard." + ext;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        statusEl.textContent = "Termine (" + ext.toUpperCase() + " telecharge)";
+      } else {
+        statusEl.textContent = videoExportCancel ? "Export annule" : "Aucune image capturee";
+        progEl.style.width = "0%";
+      }
+    }
+  };
 
   (async function boot() {
     if (isWebGL) {
@@ -2038,7 +2709,7 @@ def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
     standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None,
-    rain_bounds_wgs84=None
+    rain_bounds_wgs84=None, t0_utc_sec=None
 ):
     """Write standalone dashboard.html or linked files supporting PNG and WebGL modes."""
     os.makedirs(out_dir, exist_ok=True)
@@ -2054,6 +2725,7 @@ def write_dashboard_files(
         "titre_evt": str(titre_evt or "Cartino2D").replace("\\n", "\n"),
         "fps_defaut": int(fps_defaut),
         "render_mode": render_mode,
+        "t0_utc_sec": t0_utc_sec,
         "bounds_wgs84": bounds_wgs84,
         "rain_bounds_wgs84": rain_bounds_wgs84 or bounds_wgs84,
         "valid_zone_rings": _polygons_to_wgs84_coords(polygons, crs_epsg),
@@ -2145,10 +2817,26 @@ def main():
 
         runoff_idx = None
         if cfg.get("show_runoff_inset", False):
-            try:
-                runoff_idx = match_variable_index(header["var_names"], cfg.get("runoff_var", "ACC RUNOFF"))
-            except KeyError:
-                runoff_idx = None
+            runoff_candidates = [
+                cfg.get("runoff_var", "ACC RUNOFF"),
+                "ACC. RUNOFF",
+                "ACC RUNOFF",
+                "CUMULATED RUNOFF",
+                "RUISSELLEMENT",
+                "PLUIE NETTE",
+                "NET RAINFALL",
+            ]
+            runoff_idx = try_match_variable_index(header["var_names"], runoff_candidates)
+            if runoff_idx is not None:
+                print(
+                    f"[Python] Variable pluie nette / runoff detectee : '{header['var_names'][runoff_idx]}'",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[Python] Avertissement : aucune variable ACC RUNOFF trouvee dans {header['var_names']}",
+                    flush=True,
+                )
 
         webgl_geom = None
         rain_bounds_wgs84 = None
@@ -2478,6 +3166,7 @@ def main():
         render_mode=mode_rendu,
         webgl_data=webgl_data,
         rain_bounds_wgs84=rain_bounds_wgs84,
+        t0_utc_sec=_dt_to_utc_epoch(t0_dt),
     )
     print(f"[Python] Dashboard ({mode_rendu}) genere : {html_path} ({len(frames_meta)} pas)", flush=True)
 

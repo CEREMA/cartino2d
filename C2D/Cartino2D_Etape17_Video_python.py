@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 import struct
 import sys
 import urllib.request
@@ -174,15 +175,28 @@ def iter_serafin_frames(fh, header, var_indices, max_frames=None):
             break
 
 
+def _norm_var_name(name):
+    return re.sub(r"[^a-z0-9]+", " ", str(name).lower()).strip()
+
+
 def try_match_variable_index(var_names, candidates):
-    """Return first matching variable index among candidates, or None."""
+    """Return first matching variable index among candidates, ignoring punctuation/spaces."""
+    avail_raw = [v.strip().lower() for v in var_names]
+    avail_norm = [_norm_var_name(v) for v in var_names]
     for target in candidates:
         t_low = target.strip().lower()
-        for idx, name in enumerate(var_names):
-            if name.strip().lower() == t_low:
+        for idx, name_l in enumerate(avail_raw):
+            if name_l == t_low:
                 return idx
-        for idx, name in enumerate(var_names):
-            if t_low in name.strip().lower():
+        t_norm = _norm_var_name(target)
+        for idx, name_n in enumerate(avail_norm):
+            if name_n == t_norm:
+                return idx
+        for idx, name_l in enumerate(avail_raw):
+            if t_low in name_l:
+                return idx
+        for idx, name_n in enumerate(avail_norm):
+            if t_norm and t_norm in name_n:
                 return idx
     return None
 
