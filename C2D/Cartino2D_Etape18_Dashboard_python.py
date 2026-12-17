@@ -1383,9 +1383,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     rainSelect.title = "Variable ACC RUNOFF ou pluie_file non disponible dans ce .res";
   }
 
-  // Size miniature box unstretched and render basin contour SVG matching bounds_wgs84
+  // Size miniature box unstretched and render basin contour SVG matching rain_bounds_wgs84
   (function initMiniSvg() {
-    const sw = D.bounds_wgs84[0], ne = D.bounds_wgs84[1];
+    const rb = D.rain_bounds_wgs84 || D.bounds_wgs84;
+    const sw = rb[0], ne = rb[1];
     const dLon = Math.max(1e-6, ne[1] - sw[1]);
     const dLat = Math.max(1e-6, ne[0] - sw[0]);
     const cosMid = Math.max(0.2, Math.cos(((sw[0] + ne[0]) * 0.5) * Math.PI / 180));
@@ -1417,6 +1418,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   };
 
   const mapBounds = L.latLngBounds(D.bounds_wgs84[0], D.bounds_wgs84[1]);
+  const rainBoundsArr = D.rain_bounds_wgs84 || D.bounds_wgs84;
+  const rainBounds = L.latLngBounds(rainBoundsArr[0], rainBoundsArr[1]);
 
   function frameUrl(layerKey, frameIdx, fallbackDir) {
     if (D.frames_b64 && D.frames_b64[layerKey]) {
@@ -1501,8 +1504,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     L.control.scale({ imperial: false, metric: true }).addTo(m);
 
-    rainActive[k] = L.imageOverlay("", mapBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
-    rainStandby[k] = L.imageOverlay("", mapBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
+    rainActive[k] = L.imageOverlay("", rainBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
+    rainStandby[k] = L.imageOverlay("", rainBounds, { opacity: 0, pane: "rainPane", className: "crisp-overlay" }).addTo(m);
     if (!isWebGL) {
       const url0 = frameUrl(k, 0, D.templates[k].dir);
       ovActive[k] = L.imageOverlay(url0, mapBounds, { opacity: currentOpacity, className: "crisp-overlay" }).addTo(m);
@@ -2034,7 +2037,8 @@ def _encode_layer_frames_b64(out_dir, layer_rel_dir, frames_meta):
 def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
-    standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None
+    standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None,
+    rain_bounds_wgs84=None
 ):
     """Write standalone dashboard.html or linked files supporting PNG and WebGL modes."""
     os.makedirs(out_dir, exist_ok=True)
@@ -2051,6 +2055,7 @@ def write_dashboard_files(
         "fps_defaut": int(fps_defaut),
         "render_mode": render_mode,
         "bounds_wgs84": bounds_wgs84,
+        "rain_bounds_wgs84": rain_bounds_wgs84 or bounds_wgs84,
         "valid_zone_rings": _polygons_to_wgs84_coords(polygons, crs_epsg),
         "frames": frames_meta,
         "templates": templates_meta,
@@ -2146,6 +2151,7 @@ def main():
                 runoff_idx = None
 
         webgl_geom = None
+        rain_bounds_wgs84 = None
         if mode_rendu == "webgl":
             webgl_geom = build_webgl_mesh_geometry(
                 header["x"], header["y"], ikle, crs_epsg, polygons=polygons
@@ -2160,7 +2166,7 @@ def main():
                 flush=True,
             )
             if runoff_idx is not None or rain_data is not None:
-                _tri_idx, valid_mask, _, _, _, _, _, x_src, y_src = build_mercator_grid_lookup(
+                _tri_idx, valid_mask, _, _, _, rain_bounds_wgs84, _, x_src, y_src = build_mercator_grid_lookup(
                     tri, bounds_src, crs_epsg, polygons=polygons, max_dim=260
                 )
                 grid_ny = valid_mask.shape[0]
@@ -2186,6 +2192,7 @@ def main():
             ) = build_mercator_grid_lookup(
                 tri, bounds_src, crs_epsg, polygons=polygons, res_m=target_res_m
             )
+            rain_bounds_wgs84 = bounds_wgs84
             grid_ny, grid_nx = valid_mask.shape
             print(
                 f"[Python] Grille dashboard : {grid_nx}x{grid_ny} px "
@@ -2470,6 +2477,7 @@ def main():
         rain_layers_meta=rain_layers_meta,
         render_mode=mode_rendu,
         webgl_data=webgl_data,
+        rain_bounds_wgs84=rain_bounds_wgs84,
     )
     print(f"[Python] Dashboard ({mode_rendu}) genere : {html_path} ({len(frames_meta)} pas)", flush=True)
 
