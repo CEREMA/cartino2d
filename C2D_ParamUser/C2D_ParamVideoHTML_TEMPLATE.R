@@ -122,7 +122,8 @@ VH_n_workers  <- NULL  # NULL = auto (min(coeurs - 1, 6)) ; 1L = sequentiel
 # --------------------------------------------------------------------------------------------------------------------
 # 8. ASSETS FIXES & OUTILS EXTERNES (NULL = detection automatique via C2D/_Cartino2D_Qml_et_autre & C2D_LienOutilsPC)
 # --------------------------------------------------------------------------------------------------------------------
-VH_logo_file       <- NULL  # Defaut : C2D/_Cartino2D_Qml_et_autre/VIDEOS/Logo RF Cerema horizontal.jpg
+VH_logo_file       <- NULL  # Logo principal (ou vecteur de chemins) ; NULL = Logo RF Cerema par defaut
+VH_logos_extra     <- character(0)  # Logos partenaires en plus (ex. c("D:/Logos/Logo1.png", "D:/Logos/Logo2.png"))
 VH_templates       <- NULL  # Defaut : HSF (HSF_m2_s.qml + Spatial_HSF.qpt) et HWH (HWH_m.qml + Spatial_HWH.qpt)
 VH_python_exe      <- NULL
 VH_qgis_dir        <- NULL

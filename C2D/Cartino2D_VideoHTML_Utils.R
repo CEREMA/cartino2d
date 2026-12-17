@@ -135,6 +135,7 @@ c2d_vh_default_params <- function() {
     VH_max_frames           = NULL,
     VH_n_workers          = NULL,
     VH_logo_file          = NULL,
+    VH_logos_extra        = character(0),
     VH_templates          = NULL,
     VH_python_exe         = NULL,
     VH_qgis_dir           = NULL,

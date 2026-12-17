@@ -1305,11 +1305,16 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   if (!D) { alert("Donnees dashboard introuvables"); return; }
 
   document.getElementById("evtTitle").textContent = D.titre_evt || "Cartino2D Dashboard";
-  if (D.logo_data_uri) {
+  const logoUris = (Array.isArray(D.logo_data_uris) && D.logo_data_uris.length)
+    ? D.logo_data_uris
+    : (D.logo_data_uri ? [D.logo_data_uri] : []);
+  const logoWrapEl = document.getElementById("logoWrap");
+  for (const uri of logoUris) {
+    if (!uri) continue;
     const img = document.createElement("img");
     img.className = "topbar-logo";
-    img.src = D.logo_data_uri;
-    document.getElementById("logoWrap").appendChild(img);
+    img.src = uri;
+    logoWrapEl.appendChild(img);
   }
 
   const tplKeys = Object.keys(D.templates);
@@ -2821,11 +2826,15 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(0, topH); ctx.lineTo(logW, topH); ctx.stroke();
 
-    const logoImg = document.querySelector("#logoWrap img");
-    if (isImageOriginClean(logoImg)) {
+    let curLogoX = 12;
+    const maxLogoRight = logW * 0.34;
+    document.querySelectorAll("#logoWrap img").forEach((logoImg) => {
+      if (!isImageOriginClean(logoImg) || !logoImg.naturalHeight) return;
       const lh = 40, lw = (logoImg.naturalWidth / logoImg.naturalHeight) * lh;
-      try { ctx.drawImage(logoImg, 12, 8, lw, lh); } catch (e) {}
-    }
+      if (curLogoX + lw > maxLogoRight && curLogoX > 12) return;
+      try { ctx.drawImage(logoImg, curLogoX, 8, lw, lh); } catch (e) {}
+      curLogoX += lw + 12;
+    });
     const titleLines = String(D.titre_evt || "Cartino2D").split("\\n").slice(0, 3);
     ctx.fillStyle = "#0f172a"; ctx.font = "bold 12px sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -3872,22 +3881,49 @@ def write_local_server_launcher(out_dir, ffmpeg_exe=None):
     return bat_path
 
 
+def _encode_logo_data_uri(path):
+    """Encode an image logo file (.png, .jpg, .webp, .svg) as a data URI."""
+    if not path or not os.path.exists(path):
+        return None
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    mime_map = {
+        "png": "image/png",
+        "webp": "image/webp",
+        "svg": "image/svg+xml",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+    }
+    mime = mime_map.get(ext, "image/jpeg")
+    with open(path, "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
 def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
     standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None,
     rain_bounds_wgs84=None, t0_utc_sec=None, radar_ext_data=None, gauges_data=None,
-    ffmpeg_exe=None
+    ffmpeg_exe=None, logo_files=None
 ):
     """Write standalone dashboard.html or linked files supporting PNG and WebGL modes."""
     os.makedirs(out_dir, exist_ok=True)
-    logo_data_uri = None
-    if logo_file and os.path.exists(logo_file):
-        ext = os.path.splitext(logo_file)[1].lower().lstrip(".")
-        mime = "image/png" if ext == "png" else "image/jpeg"
-        with open(logo_file, "rb") as fh:
-            b64 = base64.b64encode(fh.read()).decode("ascii")
-        logo_data_uri = f"data:{mime};base64,{b64}"
+    raw_logos = []
+    if logo_files:
+        raw_logos.extend(logo_files if isinstance(logo_files, (list, tuple)) else [logo_files])
+    elif logo_file:
+        raw_logos.extend(logo_file if isinstance(logo_file, (list, tuple)) else [logo_file])
+
+    logo_data_uris = []
+    seen_paths = set()
+    for lp in raw_logos:
+        if not lp or lp in seen_paths:
+            continue
+        seen_paths.add(lp)
+        uri = _encode_logo_data_uri(lp)
+        if uri:
+            logo_data_uris.append(uri)
+    logo_data_uri = logo_data_uris[0] if logo_data_uris else None
 
     payload = {
         "titre_evt": str(titre_evt or "Cartino2D").replace("\\n", "\n"),
@@ -3905,6 +3941,7 @@ def write_dashboard_files(
         "temporal_layers": temporal_layers,
         "hyeto": hyeto_dict,
         "logo_data_uri": logo_data_uri,
+        "logo_data_uris": logo_data_uris,
     }
     if render_mode == "webgl" and webgl_data is not None:
         payload["webgl"] = webgl_data
@@ -4409,6 +4446,7 @@ def main():
         temporal_layers=temporal_layers,
         hyeto_dict=hyeto_dict,
         logo_file=cfg.get("logo_file"),
+        logo_files=cfg.get("logo_files"),
         standalone_html=bool(cfg.get("standalone_html", True)),
         rain_layers_meta=rain_layers_meta,
         render_mode=mode_rendu,

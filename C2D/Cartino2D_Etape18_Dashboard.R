@@ -131,11 +131,21 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
   )
 
   doss_qml <- c2d_vh_get_doss_qml()
-  logo_resolved <- if (!is.null(params$VH_logo_file) && nzchar(params$VH_logo_file)) {
-    c2d_vh_resolve_resource_path(params$VH_logo_file, c2d_dir)
-  } else {
-    c2d_vh_default_logo(c2d_dir, doss_qml)
+  primary_logos <- unlist(params$VH_logo_file, use.names = FALSE)
+  primary_logos <- primary_logos[!is.na(primary_logos) & nzchar(primary_logos)]
+  if (length(primary_logos) == 0L) {
+    def_logo <- c2d_vh_default_logo(c2d_dir, doss_qml)
+    if (!is.null(def_logo) && nzchar(def_logo)) primary_logos <- def_logo
   }
+  extra_logos <- unlist(params$VH_logos_extra, use.names = FALSE)
+  extra_logos <- extra_logos[!is.na(extra_logos) & nzchar(extra_logos)]
+  logos_resolved <- vapply(
+    unique(c(primary_logos, extra_logos)),
+    function(p) c2d_vh_resolve_resource_path(p, c2d_dir),
+    character(1L)
+  )
+  logos_resolved <- unname(logos_resolved[!is.na(logos_resolved) & nzchar(logos_resolved)])
+  logo_resolved <- if (length(logos_resolved) > 0L) logos_resolved[1L] else NULL
 
   templates_raw <- if (!is.null(params$VH_templates)) {
     params$VH_templates
@@ -175,6 +185,7 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
     runoff_var          = params$VH_runoff_var,
     pluie_file          = pluie_path,
     logo_file           = logo_resolved,
+    logo_files          = as.list(logos_resolved),
     crs_epsg            = crs_epsg,
     t0_override         = params$VH_t0_override,
     titre_evt           = titre_evt,
