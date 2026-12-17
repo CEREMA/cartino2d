@@ -1073,25 +1073,40 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   .rain-mini-card {
     position: absolute; bottom: 36px; left: 12px; z-index: 820;
-    background: rgba(255, 255, 255, 0.95); color: #0f172a;
-    border: 1px solid #cbd5e1; border-radius: 7px; padding: 7px 9px;
+    background: rgba(255, 255, 255, 0.96); color: #0f172a;
+    border: 1px solid #cbd5e1; border-radius: 7px; padding: 6px 8px;
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
-    display: none; gap: 8px; align-items: stretch; pointer-events: auto;
+    display: none; flex-direction: column; gap: 5px; pointer-events: auto;
   }
+  .rain-mini-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: #f1f5f9; border-bottom: 1px solid #cbd5e1; margin: -6px -8px 2px -8px;
+    padding: 4px 8px; border-radius: 6px 6px 0 0;
+  }
+  .rain-mini-body { display: flex; gap: 8px; align-items: stretch; }
+  .rain-mini-card.collapsed .rain-mini-body { display: none; }
+  .rain-mini-card.collapsed .rain-mini-hdr { margin-bottom: -6px; border-bottom: none; border-radius: 6px; }
   .rain-mini-main { display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .rain-mini-title { font-weight: 700; font-size: 11px; color: #0f172a; white-space: nowrap; }
   .rain-mini-box {
-    position: relative; width: 170px; height: 140px;
+    position: relative; width: 175px; height: 140px;
     background: #f8fafc; border: 1px solid #94a3b8; border-radius: 4px; overflow: hidden;
   }
   .rain-mini-box img, .rain-mini-box svg {
     position: absolute; inset: 0; width: 100%; height: 100%; display: block;
   }
-  .rain-mini-box img { image-rendering: pixelated; image-rendering: crisp-edges; }
+  .rain-mini-box img { z-index: 1; image-rendering: pixelated; image-rendering: crisp-edges; }
+  .rain-mini-box svg { z-index: 5; pointer-events: none; }
+  .rain-mini-north {
+    position: absolute; top: 4px; left: 4px; z-index: 6; pointer-events: none;
+    background: rgba(255, 255, 255, 0.9); color: #0f172a; border: 1px solid #94a3b8;
+    border-radius: 3px; padding: 1px 4px; font-size: 9px; font-weight: 800; line-height: 1.1;
+  }
   .rain-mini-leg {
     font-size: 9.5px; display: flex; flex-direction: column; justify-content: center;
     max-height: 175px; overflow-y: auto; border-left: 1px solid #e2e8f0; padding-left: 7px;
   }
+  .rain-mini-card.large .rain-mini-leg { max-height: 320px; font-size: 10.5px; }
   .map-legend.gauge-leg { top: 90px; left: 10px; right: auto; max-height: 44%; }
   .gauge-pin { display: flex; align-items: center; gap: 3px; pointer-events: auto; }
   .gauge-lbl {
@@ -1199,13 +1214,25 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="eff-dt" id="effHydDt">Effectif : --</div>
     </div>
     <div class="offset-row">
-      <label for="offsetRainInput">Pluie / Runoff</label>
+      <label for="offsetRainInput">Pluie / Runoff (.res)</label>
       <input type="number" id="offsetRainInput" min="-12" max="12" step="0.25" value="0" />
       <button class="tb-btn" data-reset-offset="rain">0h</button>
       <div class="eff-dt" id="effRainDt">Effectif : --</div>
     </div>
     <div class="offset-row">
-      <label for="offsetObsInput">Observations / Interventions</label>
+      <label for="offsetRadarInput">Radar etendu (ANTILOPE / GRIB)</label>
+      <input type="number" id="offsetRadarInput" min="-12" max="12" step="0.25" value="0" />
+      <button class="tb-btn" data-reset-offset="radar">0h</button>
+      <div class="eff-dt" id="effRadarDt">Effectif : --</div>
+    </div>
+    <div class="offset-row">
+      <label for="offsetGaugesInput">Pluviometres (MF / StatIC)</label>
+      <input type="number" id="offsetGaugesInput" min="-12" max="12" step="0.25" value="0" />
+      <button class="tb-btn" data-reset-offset="gauges">0h</button>
+      <div class="eff-dt" id="effGaugesDt">Effectif : --</div>
+    </div>
+    <div class="offset-row">
+      <label for="offsetObsInput">Interventions / Observations</label>
       <input type="number" id="offsetObsInput" min="-12" max="12" step="0.25" value="0" />
       <button class="tb-btn" data-reset-offset="obs">0h</button>
       <div class="eff-dt" id="effObsDt">Effectif : --</div>
@@ -1249,14 +1276,23 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="workspace">
     <div class="maps-wrap" id="mapsWrap"></div>
     <div class="rain-mini-card" id="rainMiniCard">
-      <div class="rain-mini-main">
-        <div class="rain-mini-title" id="rainMiniTitle"></div>
-        <div class="rain-mini-box" id="rainMiniBox">
-          <svg id="rainMiniSvg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-          <img id="rainMiniImg" alt="" />
+      <div class="rain-mini-hdr">
+        <span class="rain-mini-title" id="rainMiniTitle">Pluie / Radar</span>
+        <div class="hyeto-hdr-btns">
+          <button class="mini-icon-btn" id="btnRainMiniSize" title="Agrandir / Reduire la miniature">&#x2922;</button>
+          <button class="mini-icon-btn" id="btnRainMiniToggle" title="Replier / Afficher la miniature">&minus;</button>
         </div>
       </div>
-      <div class="rain-mini-leg" id="rainMiniLegend"></div>
+      <div class="rain-mini-body">
+        <div class="rain-mini-main">
+          <div class="rain-mini-box" id="rainMiniBox">
+            <img id="rainMiniImg" alt="" />
+            <svg id="rainMiniSvg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+            <div class="rain-mini-north" id="rainMiniNorth">N &#8593;</div>
+          </div>
+        </div>
+        <div class="rain-mini-leg" id="rainMiniLegend"></div>
+      </div>
     </div>
     <div class="hyeto-card" id="hyetoCard">
       <div class="hyeto-hdr">
@@ -1346,6 +1382,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   let currentGaugeRecordSec = null;
   let offsetHydH = 0.0;
   let offsetRainH = 0.0;
+  let offsetRadarH = 0.0;
+  let offsetGaugesH = 0.0;
   let offsetObsH = 0.0;
   let tzMode = "utc";
   let winStartIdx = 0;
@@ -1701,30 +1739,50 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     rainSelect.title = "Variable ACC RUNOFF, pluie_file ou radar_ext_path non disponible";
   }
 
+  function latToMercY(latDeg) {
+    const clamped = Math.max(-85.05, Math.min(85.05, latDeg));
+    return Math.log(Math.tan(Math.PI * 0.25 + (clamped * Math.PI) / 360.0));
+  }
+
   function updateMiniBoxGeometry(rb) {
     const useB = rb || D.rain_bounds_wgs84 || D.bounds_wgs84;
     const sw = useB[0], ne = useB[1];
     const dLon = Math.max(1e-6, ne[1] - sw[1]);
-    const dLat = Math.max(1e-6, ne[0] - sw[0]);
-    const cosMid = Math.max(0.2, Math.cos(((sw[0] + ne[0]) * 0.5) * Math.PI / 180));
-    const aspect = dLat / (dLon * cosMid);
-    const boxW = 170;
-    const boxH = Math.max(105, Math.min(190, Math.round(boxW * aspect)));
+    const mS = latToMercY(sw[0]);
+    const mN = latToMercY(ne[0]);
+    const dMercY = Math.max(1e-9, mN - mS);
+    const aspect = dMercY / ((dLon * Math.PI) / 180.0);
+    const isLarge = rainMiniCard.classList.contains("large");
+    const boxW = isLarge ? 320 : 175;
+    const boxH = isLarge
+      ? Math.max(170, Math.min(320, Math.round(boxW * aspect)))
+      : Math.max(105, Math.min(195, Math.round(boxW * aspect)));
     rainMiniBox.style.width = boxW + "px";
     rainMiniBox.style.height = boxH + "px";
 
-    let paths = "";
+    let halos = "";
+    let contours = "";
+    let minX = 100, maxX = 0, minY = 100, maxY = 0;
     for (const ring of (D.valid_zone_rings || [])) {
       if (!ring.length) continue;
       let d = "";
       ring.forEach((pt, idx) => {
         const x = ((pt[1] - sw[1]) / dLon) * 100.0;
-        const y = ((ne[0] - pt[0]) / dLat) * 100.0;
+        const y = ((mN - latToMercY(pt[0])) / dMercY) * 100.0;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
         d += (idx === 0 ? "M" : "L") + x.toFixed(2) + " " + y.toFixed(2) + " ";
       });
-      paths += '<path d="' + d + 'Z" fill="none" stroke="#1e293b" stroke-width="1.4" vector-effect="non-scaling-stroke" />';
+      halos += '<path d="' + d + 'Z" fill="rgba(220,38,38,0.18)" stroke="#ffffff" stroke-width="3.8" stroke-linejoin="round" vector-effect="non-scaling-stroke" />';
+      contours += '<path d="' + d + 'Z" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke" />';
     }
-    rainMiniSvg.innerHTML = paths;
+    if (maxX >= minX && Math.max(maxX - minX, maxY - minY) < 12.0) {
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5;
+      halos += '<circle cx="' + cx.toFixed(2) + '" cy="' + cy.toFixed(2) + '" r="6" fill="none" stroke="#ffffff" stroke-width="3.4" vector-effect="non-scaling-stroke" />';
+      contours += '<circle cx="' + cx.toFixed(2) + '" cy="' + cy.toFixed(2) + '" r="6" fill="none" stroke="#dc2626" stroke-width="1.5" vector-effect="non-scaling-stroke" />';
+    }
+    rainMiniSvg.innerHTML = halos + contours;
   }
   updateMiniBoxGeometry(rainBoundsArr);
 
@@ -2221,6 +2279,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const baseUtc = getFrameUtcSec(fr);
     const effHydEl = document.getElementById("effHydDt");
     const effRainEl = document.getElementById("effRainDt");
+    const effRadarEl = document.getElementById("effRadarDt");
+    const effGaugesEl = document.getElementById("effGaugesDt");
     const effObsEl = document.getElementById("effObsDt");
     const hydFr = D.frames[hydIdx] || fr;
     const rainFr = D.frames[rainIdx] || fr;
@@ -2230,16 +2290,30 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         " (pas " + (hydIdx + 1) + ")";
     }
     if (effRainEl) {
-      if (activeRainKey === "RADAR_EXT" && hasRadarExt) {
-        const targetUtc = (baseUtc !== null ? baseUtc : 0) + offsetRainH * 3600;
+      const rUtc = getFrameUtcSec(rainFr);
+      effRainEl.textContent = "Effectif : " + (rUtc !== null ? formatUtcSec(rUtc, true) : rainFr.dt_str) +
+        " (pas " + (rainIdx + 1) + ")";
+    }
+    if (effRadarEl) {
+      if (hasRadarExt) {
+        const targetUtc = (baseUtc !== null ? baseUtc : 0) + offsetRadarH * 3600;
         const radMatch = findNearestTimeEntry(D.radar_ext.frames, targetUtc, "t_utc_sec", 7200);
-        effRainEl.textContent = radMatch
+        effRadarEl.textContent = radMatch
           ? ("Effectif : " + formatUtcSec(radMatch.item.t_utc_sec, true) + " (radar " + (radMatch.idx + 1) + ")")
           : "Effectif : hors fenetre radar";
       } else {
-        const rUtc = getFrameUtcSec(rainFr);
-        effRainEl.textContent = "Effectif : " + (rUtc !== null ? formatUtcSec(rUtc, true) : rainFr.dt_str) +
-          " (pas " + (rainIdx + 1) + ")";
+        effRadarEl.textContent = "Effectif : non charge";
+      }
+    }
+    if (effGaugesEl) {
+      if (hasGauges) {
+        const gUtc = baseUtc !== null ? baseUtc + offsetGaugesH * 3600 : null;
+        const gMatch = gUtc !== null ? findNearestTimeEntry(D.gauges.records, gUtc, "t_utc_sec", 3600) : null;
+        effGaugesEl.textContent = gMatch
+          ? ("Effectif : " + formatUtcSec(gMatch.item.t_utc_sec, true))
+          : (gUtc !== null ? ("Effectif : " + formatUtcSec(gUtc, true) + " (hors fenetre)") : "--");
+      } else {
+        effGaugesEl.textContent = "Effectif : non charge";
       }
     }
     if (effObsEl) {
@@ -2332,7 +2406,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       );
       let rUrl = "";
       if (activeRainKey === "RADAR_EXT" && hasRadarExt) {
-        const targetUtc = (refUtc !== null ? refUtc : (D.t0_utc_sec || 0) + tRefSec) + offsetRainH * 3600;
+        const targetUtc = (refUtc !== null ? refUtc : (D.t0_utc_sec || 0) + tRefSec) + offsetRadarH * 3600;
         const radMatch = findNearestTimeEntry(D.radar_ext.frames, targetUtc, "t_utc_sec", 7200);
         if (radMatch) {
           rUrl = (D.frames_b64 && D.frames_b64["RADAR_EXT"])
@@ -2360,7 +2434,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
     if (activeRainKey !== "none" && rainTarget === "mini") {
       if (activeRainKey === "RADAR_EXT" && hasRadarExt) {
-        const targetUtc = (refUtc !== null ? refUtc : (D.t0_utc_sec || 0) + tRefSec) + offsetRainH * 3600;
+        const targetUtc = (refUtc !== null ? refUtc : (D.t0_utc_sec || 0) + tRefSec) + offsetRadarH * 3600;
         const radMatch = findNearestTimeEntry(D.radar_ext.frames, targetUtc, "t_utc_sec", 7200);
         rainMiniImg.src = radMatch
           ? ((D.frames_b64 && D.frames_b64["RADAR_EXT"]) ? (D.frames_b64["RADAR_EXT"][radMatch.idx] || "") : radMatch.item.file)
@@ -2370,8 +2444,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
     updateTemporalMarkers(obsTSec);
-    const obsUtcSec = refUtc !== null ? (refUtc + offsetObsH * 3600) : ((D.t0_utc_sec || 0) + obsTSec);
-    updateGaugeMarkers(obsUtcSec, false);
+    const gaugeUtcSec = refUtc !== null ? (refUtc + offsetGaugesH * 3600) : ((D.t0_utc_sec || 0) + tRefSec + offsetGaugesH * 3600);
+    updateGaugeMarkers(gaugeUtcSec, false);
     drawHyeto(curFrame, hydIdx);
     preloadAround(hydIdx);
     scheduleSaveState();
@@ -2646,6 +2720,17 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     setFrame(best);
   };
 
+  // Rain miniature resize & collapse
+  document.getElementById("btnRainMiniSize").onclick = () => {
+    rainMiniCard.classList.toggle("large");
+    updateMiniBoxGeometry(rainLayerBoundsFor(activeRainKey));
+  };
+  document.getElementById("btnRainMiniToggle").onclick = () => {
+    const collapsed = rainMiniCard.classList.toggle("collapsed");
+    document.getElementById("btnRainMiniToggle").innerHTML = collapsed ? "+" : "&minus;";
+    if (!collapsed) updateMiniBoxGeometry(rainLayerBoundsFor(activeRainKey));
+  };
+
   // Hyetograph resize & collapse
   const hyetoCard = document.getElementById("hyetoCard");
   document.getElementById("btnHyetoSize").onclick = () => {
@@ -2696,6 +2781,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const videoExportPanel = document.getElementById("videoExportPanel");
   const offsetHydInput = document.getElementById("offsetHydInput");
   const offsetRainInput = document.getElementById("offsetRainInput");
+  const offsetRadarInput = document.getElementById("offsetRadarInput");
+  const offsetGaugesInput = document.getElementById("offsetGaugesInput");
   const offsetObsInput = document.getElementById("offsetObsInput");
   document.getElementById("btnToggleOffsets").onclick = () => {
     videoExportPanel.classList.remove("open");
@@ -2706,25 +2793,35 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   function syncOffsetsFromInputs() {
     offsetHydH = Math.max(-12, Math.min(12, parseFloat(offsetHydInput.value) || 0));
     offsetRainH = Math.max(-12, Math.min(12, parseFloat(offsetRainInput.value) || 0));
+    offsetRadarH = Math.max(-12, Math.min(12, parseFloat(offsetRadarInput.value) || 0));
+    offsetGaugesH = Math.max(-12, Math.min(12, parseFloat(offsetGaugesInput.value) || 0));
     offsetObsH = Math.max(-12, Math.min(12, parseFloat(offsetObsInput.value) || 0));
-    const anyActive = (offsetHydH !== 0 || offsetRainH !== 0 || offsetObsH !== 0);
+    const anyActive = (offsetHydH !== 0 || offsetRainH !== 0 || offsetRadarH !== 0 || offsetGaugesH !== 0 || offsetObsH !== 0);
     document.getElementById("btnToggleOffsets").classList.toggle("active", anyActive);
     setFrame(curFrame);
   }
   offsetHydInput.oninput = syncOffsetsFromInputs;
   offsetRainInput.oninput = syncOffsetsFromInputs;
+  offsetRadarInput.oninput = syncOffsetsFromInputs;
+  offsetGaugesInput.oninput = syncOffsetsFromInputs;
   offsetObsInput.oninput = syncOffsetsFromInputs;
   document.querySelectorAll("[data-reset-offset]").forEach((btn) => {
     btn.onclick = () => {
       const k = btn.getAttribute("data-reset-offset");
       if (k === "hyd") offsetHydInput.value = "0";
       else if (k === "rain") offsetRainInput.value = "0";
+      else if (k === "radar") offsetRadarInput.value = "0";
+      else if (k === "gauges") offsetGaugesInput.value = "0";
       else if (k === "obs") offsetObsInput.value = "0";
       syncOffsetsFromInputs();
     };
   });
   document.getElementById("btnResetAllOffsets").onclick = () => {
-    offsetHydInput.value = "0"; offsetRainInput.value = "0"; offsetObsInput.value = "0";
+    offsetHydInput.value = "0";
+    offsetRainInput.value = "0";
+    offsetRadarInput.value = "0";
+    offsetGaugesInput.value = "0";
+    offsetObsInput.value = "0";
     syncOffsetsFromInputs();
   };
 
@@ -3017,77 +3114,102 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       if (rmR.width > 0 && rmR.height > 0) {
         const rx = rmR.left - wsRect.left;
         const ry = topH + (rmR.top - wsRect.top);
-        ctx.fillStyle = "rgba(255,255,255,0.95)";
+        ctx.fillStyle = "rgba(255,255,255,0.96)";
         ctx.fillRect(rx, ry, rmR.width, rmR.height);
+
+        const rmHdr = rainMiniCard.querySelector(".rain-mini-hdr");
+        if (rmHdr) {
+          const hR = rmHdr.getBoundingClientRect();
+          ctx.fillStyle = "#f1f5f9"; ctx.fillRect(rx, ry, rmR.width, hR.height);
+          ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(rx, ry + hR.height); ctx.lineTo(rx + rmR.width, ry + hR.height); ctx.stroke();
+          ctx.fillStyle = "#0f172a"; ctx.font = "bold 11px sans-serif";
+          ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          ctx.fillText(String(rainMiniTitle.textContent || ""), rx + 8, ry + hR.height * 0.5);
+        }
+
+        if (!rainMiniCard.classList.contains("collapsed")) {
+          const biR = rainMiniBox.getBoundingClientRect();
+          const bx = biR.left - wsRect.left;
+          const by = topH + (biR.top - wsRect.top);
+          const bw = biR.width;
+          const bh = biR.height;
+          ctx.fillStyle = "#f8fafc"; ctx.fillRect(bx, by, bw, bh);
+          ctx.save();
+          ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.clip();
+          if (isImageOriginClean(rainMiniImg)) {
+            const prevSmooth = ctx.imageSmoothingEnabled;
+            ctx.imageSmoothingEnabled = false;
+            try { ctx.drawImage(rainMiniImg, bx, by, bw, bh); } catch (e) {}
+            ctx.imageSmoothingEnabled = prevSmooth;
+          }
+          const rb = rainLayerBoundsFor(activeRainKey);
+          if (rb && rb.length >= 2) {
+            const sw = rb[0], ne = rb[1];
+            const dLon = Math.max(1e-6, ne[1] - sw[1]);
+            const mS = latToMercY(sw[0]);
+            const mN = latToMercY(ne[0]);
+            const dMercY = Math.max(1e-9, mN - mS);
+            let minX = bx + bw, maxX = bx, minY = by + bh, maxY = by;
+            for (const ring of (D.valid_zone_rings || [])) {
+              if (!ring.length) continue;
+              ctx.beginPath();
+              ring.forEach((pt, idx) => {
+                const cx = bx + ((pt[1] - sw[1]) / dLon) * bw;
+                const cy = by + ((mN - latToMercY(pt[0])) / dMercY) * bh;
+                if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+                if (idx === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+              });
+              ctx.closePath();
+              ctx.fillStyle = "rgba(220,38,38,0.18)"; ctx.fill();
+              ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.6; ctx.stroke();
+              ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 1.7; ctx.stroke();
+            }
+            if (maxX >= minX && Math.max((maxX - minX) / Math.max(1, bw), (maxY - minY) / Math.max(1, bh)) < 0.12) {
+              const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+              ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+              ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.2; ctx.stroke();
+              ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 1.5; ctx.stroke();
+            }
+          }
+          // North arrow badge
+          ctx.fillStyle = "rgba(255,255,255,0.9)";
+          ctx.fillRect(bx + 4, by + 4, 24, 14);
+          ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 0.8;
+          ctx.strokeRect(bx + 4, by + 4, 24, 14);
+          ctx.fillStyle = "#0f172a"; ctx.font = "bold 9px sans-serif";
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillText("N ↑", bx + 16, by + 11);
+          ctx.restore();
+          ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 1;
+          ctx.strokeRect(bx, by, bw, bh);
+
+          const rlR = rainMiniLegend.getBoundingClientRect();
+          const legRows = (miniMeta.legend || []);
+          if (rlR.width > 0 && legRows.length) {
+            const sepX = rlR.left - wsRect.left;
+            const lyTop = topH + (rlR.top - wsRect.top);
+            ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(sepX, lyTop); ctx.lineTo(sepX, lyTop + rlR.height); ctx.stroke();
+            const rowH = Math.min(13, Math.max(9, (rlR.height - 2) / legRows.length));
+            const totalLegH = legRows.length * rowH;
+            let cy = lyTop + Math.max(0, (rlR.height - totalLegH) * 0.5);
+            ctx.font = "9.5px sans-serif";
+            ctx.textAlign = "left"; ctx.textBaseline = "middle";
+            for (const item of legRows) {
+              ctx.fillStyle = item.color;
+              ctx.fillRect(sepX + 7, cy + rowH * 0.5 - 4, 10, 8);
+              ctx.strokeStyle = "#555"; ctx.lineWidth = 0.7;
+              ctx.strokeRect(sepX + 7, cy + rowH * 0.5 - 4, 10, 8);
+              ctx.fillStyle = "#0f172a";
+              ctx.fillText(String(item.label || "").slice(0, 18), sepX + 21, cy + rowH * 0.5);
+              cy += rowH;
+            }
+          }
+        }
         ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
         ctx.strokeRect(rx, ry, rmR.width, rmR.height);
-
-        const rtR = rainMiniTitle.getBoundingClientRect();
-        ctx.fillStyle = "#0f172a"; ctx.font = "bold 11px sans-serif";
-        ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        ctx.fillText(
-          String(rainMiniTitle.textContent || ""),
-          (rtR.left - wsRect.left) + rtR.width * 0.5,
-          topH + (rtR.top - wsRect.top) + rtR.height * 0.5
-        );
-
-        const biR = rainMiniBox.getBoundingClientRect();
-        const bx = biR.left - wsRect.left;
-        const by = topH + (biR.top - wsRect.top);
-        const bw = biR.width;
-        const bh = biR.height;
-        ctx.fillStyle = "#f8fafc"; ctx.fillRect(bx, by, bw, bh);
-        ctx.save();
-        ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.clip();
-        if (isImageOriginClean(rainMiniImg)) {
-          const prevSmooth = ctx.imageSmoothingEnabled;
-          ctx.imageSmoothingEnabled = false;
-          try { ctx.drawImage(rainMiniImg, bx, by, bw, bh); } catch (e) {}
-          ctx.imageSmoothingEnabled = prevSmooth;
-        }
-        const rb = rainLayerBoundsFor(activeRainKey);
-        if (rb && rb.length >= 2) {
-          const sw = rb[0], ne = rb[1];
-          const dLon = Math.max(1e-6, ne[1] - sw[1]);
-          const dLat = Math.max(1e-6, ne[0] - sw[0]);
-          ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1.2;
-          for (const ring of (D.valid_zone_rings || [])) {
-            if (!ring.length) continue;
-            ctx.beginPath();
-            ring.forEach((pt, idx) => {
-              const cx = bx + ((pt[1] - sw[1]) / dLon) * bw;
-              const cy = by + ((ne[0] - pt[0]) / dLat) * bh;
-              if (idx === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
-            });
-            ctx.closePath(); ctx.stroke();
-          }
-        }
-        ctx.restore();
-        ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 1;
-        ctx.strokeRect(bx, by, bw, bh);
-
-        const rlR = rainMiniLegend.getBoundingClientRect();
-        const legRows = (miniMeta.legend || []);
-        if (rlR.width > 0 && legRows.length) {
-          const sepX = rlR.left - wsRect.left;
-          const lyTop = topH + (rlR.top - wsRect.top);
-          ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.moveTo(sepX, lyTop); ctx.lineTo(sepX, lyTop + rlR.height); ctx.stroke();
-          const rowH = Math.min(13, Math.max(9, (rlR.height - 2) / legRows.length));
-          const totalLegH = legRows.length * rowH;
-          let cy = lyTop + Math.max(0, (rlR.height - totalLegH) * 0.5);
-          ctx.font = "9.5px sans-serif";
-          ctx.textAlign = "left"; ctx.textBaseline = "middle";
-          for (const item of legRows) {
-            ctx.fillStyle = item.color;
-            ctx.fillRect(sepX + 7, cy + rowH * 0.5 - 4, 10, 8);
-            ctx.strokeStyle = "#555"; ctx.lineWidth = 0.7;
-            ctx.strokeRect(sepX + 7, cy + rowH * 0.5 - 4, 10, 8);
-            ctx.fillStyle = "#0f172a";
-            ctx.fillText(String(item.label || "").slice(0, 18), sepX + 21, cy + rowH * 0.5);
-            cy += rowH;
-          }
-        }
       }
     }
 
@@ -3313,10 +3435,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       tzMode: tzMode,
       offsetHydH: offsetHydH,
       offsetRainH: offsetRainH,
+      offsetRadarH: offsetRadarH,
+      offsetGaugesH: offsetGaugesH,
       offsetObsH: offsetObsH,
       winStartIdx: winStartIdx,
       winEndIdx: winEndIdx,
       curFrame: curFrame,
+      rainMiniLarge: rainMiniCard.classList.contains("large"),
+      rainMiniCollapsed: rainMiniCard.classList.contains("collapsed"),
       hyetoLarge: hyetoCard.classList.contains("large"),
       hyetoCollapsed: hyetoCard.classList.contains("collapsed"),
       intervOpen: !drawer.classList.contains("collapsed")
@@ -3470,11 +3596,22 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         offsetRainH = Math.max(-12, Math.min(12, st.offsetRainH));
         offsetRainInput.value = String(offsetRainH);
       }
+      if (typeof st.offsetRadarH === "number" && isFinite(st.offsetRadarH)) {
+        offsetRadarH = Math.max(-12, Math.min(12, st.offsetRadarH));
+        offsetRadarInput.value = String(offsetRadarH);
+      }
+      if (typeof st.offsetGaugesH === "number" && isFinite(st.offsetGaugesH)) {
+        offsetGaugesH = Math.max(-12, Math.min(12, st.offsetGaugesH));
+        offsetGaugesInput.value = String(offsetGaugesH);
+      }
       if (typeof st.offsetObsH === "number" && isFinite(st.offsetObsH)) {
         offsetObsH = Math.max(-12, Math.min(12, st.offsetObsH));
         offsetObsInput.value = String(offsetObsH);
       }
-      document.getElementById("btnToggleOffsets").classList.toggle("active", offsetHydH !== 0 || offsetRainH !== 0 || offsetObsH !== 0);
+      document.getElementById("btnToggleOffsets").classList.toggle(
+        "active",
+        offsetHydH !== 0 || offsetRainH !== 0 || offsetRadarH !== 0 || offsetGaugesH !== 0 || offsetObsH !== 0
+      );
 
       if (D.frames.length) {
         const maxIdx = D.frames.length - 1;
@@ -3495,6 +3632,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         }
       }
 
+      if (typeof st.rainMiniLarge === "boolean") rainMiniCard.classList.toggle("large", st.rainMiniLarge);
+      if (typeof st.rainMiniCollapsed === "boolean") {
+        rainMiniCard.classList.toggle("collapsed", st.rainMiniCollapsed);
+        document.getElementById("btnRainMiniToggle").innerHTML = st.rainMiniCollapsed ? "+" : "&minus;";
+      }
+      updateMiniBoxGeometry(rainLayerBoundsFor(activeRainKey));
       if (typeof st.hyetoLarge === "boolean") hyetoCard.classList.toggle("large", st.hyetoLarge);
       if (typeof st.hyetoCollapsed === "boolean") {
         hyetoCard.classList.toggle("collapsed", st.hyetoCollapsed);
@@ -3536,7 +3679,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       maps[k].on("moveend zoomend", () => scheduleSaveState(350));
     }
   });
-  [".toolbar", "#offsetsPanel", "#hyetoCard", ".timeline-bar"].forEach((sel) => {
+  [".toolbar", "#offsetsPanel", "#rainMiniCard", "#hyetoCard", ".timeline-bar"].forEach((sel) => {
     const el = document.querySelector(sel);
     if (!el) return;
     el.addEventListener("change", () => scheduleSaveState(250));
