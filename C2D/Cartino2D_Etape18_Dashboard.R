@@ -196,7 +196,9 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
   )
 
   dash_html <- file.path(out_dir, "dashboard.html")
+  dash_bat  <- file.path(out_dir, "ouvrir_dashboard.bat")
   message("[Cartino2D Dashboard] Termine : ", normalizePath(dash_html, winslash = "/", mustWork = FALSE))
+  message("[Cartino2D Dashboard] Lanceur (enregistrement video dans ce dossier) : ", normalizePath(dash_bat, winslash = "/", mustWork = FALSE))
   invisible(dash_html)
 }
 

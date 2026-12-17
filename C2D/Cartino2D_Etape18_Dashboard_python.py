@@ -2695,15 +2695,37 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       if (!videoExportCancel && !recError && chunks.length) {
         const blob = new Blob(chunks, { type: chosenMime || ("video/" + ext) });
         lastExportUrl = URL.createObjectURL(blob);
-        const fname = "cartino2d_dashboard." + ext;
+        const tsTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const fname = "cartino2d_dashboard_" + tsTag + "." + ext;
+        const mb = (blob.size / 1048576).toFixed(1);
         if (dlLink) {
           dlLink.href = lastExportUrl;
           dlLink.download = fname;
-          dlLink.textContent = "Telecharger " + fname + " (" + (blob.size / 1048576).toFixed(1) + " Mo)";
+          dlLink.textContent = "Telecharger copie (" + fname + ", " + mb + " Mo)";
           dlLink.style.display = "inline-block";
-          dlLink.click();
         }
-        statusEl.textContent = "Termine (" + fname + ", " + (blob.size / 1048576).toFixed(1) + " Mo)";
+        let savedDirect = false;
+        if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+          try {
+            statusEl.textContent = "Enregistrement dans le dossier HTML...";
+            const resp = await fetch("/api/save_video?name=" + encodeURIComponent(fname), {
+              method: "POST",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: blob
+            });
+            if (resp.ok) {
+              const info = await resp.json();
+              if (info && info.ok) {
+                savedDirect = true;
+                statusEl.textContent = "Enregistre dans le dossier HTML : " + (info.name || fname) + " (" + mb + " Mo)";
+              }
+            }
+          } catch (saveErr) {}
+        }
+        if (!savedDirect) {
+          if (dlLink) dlLink.click();
+          statusEl.textContent = "Telecharge (" + fname + ", " + mb + " Mo) — ouvrez via ouvrir_dashboard.bat pour enregistrer dans ce dossier";
+        }
       } else if (recError) {
         statusEl.textContent = "Erreur export : " + recError;
         progEl.style.width = "0%";
@@ -2753,6 +2775,167 @@ def _encode_layer_frames_b64(out_dir, layer_rel_dir, frames_meta):
     return uris
 
 
+LOCAL_SERVER_SCRIPT_TEMPLATE = r'''"""Mini serveur HTTP local pour le dashboard Cartino2D (enregistrement video direct)."""
+
+import functools
+import http.server
+import json
+import os
+import re
+import socketserver
+import sys
+import threading
+import urllib.parse
+import webbrowser
+
+SERVE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _sanitize_video_filename(raw_name):
+    base = os.path.basename(str(raw_name or "")).strip()
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).lstrip(".")
+    if not base:
+        base = "cartino2d_dashboard.webm"
+    low = base.lower()
+    if not (low.endswith(".webm") or low.endswith(".mp4")):
+        base += ".webm"
+    return base
+
+
+class DashboardHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class DashboardRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/ping":
+            self._send_json(200, {"ok": True, "dir": SERVE_DIR})
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/api/save_video":
+            self._send_json(404, {"ok": False, "error": "Not found"})
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        safe_name = _sanitize_video_filename((qs.get("name") or [""])[0])
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._send_json(411, {"ok": False, "error": "Content-Length required"})
+            return
+
+        out_path = os.path.join(SERVE_DIR, safe_name)
+        remaining = length
+        written = 0
+        chunk_size = 1048576
+        try:
+            with open(out_path, "wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(chunk_size, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    written += len(chunk)
+                    remaining -= len(chunk)
+        except OSError as exc:
+            self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if written != length:
+            self._send_json(400, {"ok": False, "error": "Incomplete upload"})
+            return
+
+        print(f"[Dashboard Server] Video enregistree : {out_path} ({written} octets)", flush=True)
+        self._send_json(200, {"ok": True, "name": safe_name, "path": out_path, "size": written})
+
+
+def main():
+    no_browser = "--no-browser" in sys.argv[1:]
+    handler = functools.partial(DashboardRequestHandler, directory=SERVE_DIR)
+    server = DashboardHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    dash_url = f"{base_url}/dashboard.html"
+    print(f"READY {base_url}", flush=True)
+    print(f"[Dashboard Server] Dossier : {SERVE_DIR}", flush=True)
+    print(f"[Dashboard Server] URL     : {dash_url}", flush=True)
+    print("[Dashboard Server] Laissez cette fenetre ouverte pour enregistrer les videos dans ce dossier (Ctrl+C pour fermer).", flush=True)
+    if not no_browser:
+        threading.Timer(0.4, webbrowser.open, args=(dash_url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def write_local_server_launcher(out_dir):
+    """Write _serve_dashboard.py and ouvrir_dashboard.bat alongside dashboard.html."""
+    srv_path = os.path.join(out_dir, "_serve_dashboard.py")
+    with open(srv_path, "w", encoding="utf-8") as fh:
+        fh.write(LOCAL_SERVER_SCRIPT_TEMPLATE)
+
+    py_exe = os.path.normpath(sys.executable) if sys.executable else ""
+    bat_lines = [
+        "@echo off",
+        "setlocal",
+        'cd /d "%~dp0"',
+        f'set "PY_EMB={py_exe}"',
+        'if exist "%PY_EMB%" (',
+        '  "%PY_EMB%" "_serve_dashboard.py"',
+        "  goto :eof",
+        ")",
+        "where python >nul 2>nul && (",
+        '  python "_serve_dashboard.py"',
+        "  goto :eof",
+        ")",
+        "where py >nul 2>nul && (",
+        '  py -3 "_serve_dashboard.py"',
+        "  goto :eof",
+        ")",
+        'echo Python introuvable, ouverture directe de dashboard.html (telechargement classique).',
+        'start "" "dashboard.html"',
+    ]
+    bat_path = os.path.join(out_dir, "ouvrir_dashboard.bat")
+    with open(bat_path, "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write("\n".join(bat_lines) + "\n")
+    return bat_path
+
+
 def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
@@ -2787,6 +2970,8 @@ def write_dashboard_files(
     if render_mode == "webgl" and webgl_data is not None:
         payload["webgl"] = webgl_data
 
+    write_local_server_launcher(out_dir)
+
     if standalone_html:
         frames_b64 = {}
         if render_mode != "webgl":
@@ -2799,6 +2984,8 @@ def write_dashboard_files(
     first_line = payload["titre_evt"].splitlines()[0] if payload["titre_evt"] else "Cartino2D Dashboard"
     html_text = DASHBOARD_HTML_TEMPLATE.replace("__PAGE_TITLE__", html.escape(first_line))
     html_path = os.path.join(out_dir, "dashboard.html")
+
+    write_local_server_launcher(out_dir)
 
     if standalone_html:
         raw_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
@@ -3217,6 +3404,7 @@ def main():
         t0_utc_sec=_dt_to_utc_epoch(t0_dt),
     )
     print(f"[Python] Dashboard ({mode_rendu}) genere : {html_path} ({len(frames_meta)} pas)", flush=True)
+    print(f"[Python] Lanceur local (export video direct dans le dossier) : {os.path.join(out_dir, 'ouvrir_dashboard.bat')}", flush=True)
 
 
 if __name__ == "__main__":
