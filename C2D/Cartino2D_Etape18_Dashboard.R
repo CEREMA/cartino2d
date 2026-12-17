@@ -191,7 +191,8 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
     pluvios_sources       = params$VH_pluvios_sources,
     auto_download_mf_6min = isTRUE(params$VH_auto_download_mf_6min),
     meteo_cache_dir       = if (!is.null(params$VH_meteo_cache_dir) && nzchar(params$VH_meteo_cache_dir)) normalizePath(params$VH_meteo_cache_dir, winslash = "/", mustWork = FALSE) else file.path(normalizePath(dsnlayerC, winslash = "/", mustWork = FALSE), "_Cache_Meteo"),
-    infoclimat_api_key    = params$VH_infoclimat_api_key
+    infoclimat_api_key    = params$VH_infoclimat_api_key,
+    ffmpeg_exe            = tryCatch(c2d_vh_detect_ffmpeg(params$VH_ffmpeg_exe), error = function(e) NULL)
   )
 
   cfg_path  <- c2d_dash_write_config(cfg, out_dir)

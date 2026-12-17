@@ -3203,7 +3203,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         let savedDirect = false;
         if (window.location.protocol === "http:" || window.location.protocol === "https:") {
           try {
-            statusEl.textContent = "Enregistrement dans le dossier HTML...";
+            statusEl.textContent = "Enregistrement & conversion MP4 (PowerPoint)...";
             const resp = await fetch("/api/save_video?name=" + encodeURIComponent(fname), {
               method: "POST",
               headers: { "Content-Type": "application/octet-stream" },
@@ -3213,7 +3213,14 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
               const info = await resp.json();
               if (info && info.ok) {
                 savedDirect = true;
-                statusEl.textContent = "Enregistre dans le dossier HTML : " + (info.name || fname) + " (" + mb + " Mo)";
+                const finalName = info.name || fname;
+                const finalMb = info.size ? (info.size / 1048576).toFixed(1) : mb;
+                if (dlLink && info.converted_mp4) {
+                  dlLink.href = "/" + encodeURIComponent(finalName);
+                  dlLink.download = finalName;
+                  dlLink.textContent = "Telecharger copie MP4 (" + finalName + ", " + finalMb + " Mo)";
+                }
+                statusEl.textContent = (info.converted_mp4 ? "Enregistre (MP4 PowerPoint) : " : "Enregistre dans le dossier HTML : ") + finalName + " (" + finalMb + " Mo)";
               }
             }
           } catch (saveErr) {}
@@ -3591,7 +3598,9 @@ import http.server
 import json
 import os
 import re
+import shutil
 import socketserver
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -3599,6 +3608,21 @@ import webbrowser
 
 SERVE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(SERVE_DIR, "dashboard_state.json")
+EMBEDDED_FFMPEG = r"__EMBEDDED_FFMPEG__"
+
+
+def _find_ffmpeg():
+    cands = [
+        EMBEDDED_FFMPEG,
+        shutil.which("ffmpeg") or "",
+        r"C:\Program Files\Shotcut\ffmpeg.exe",
+        r"C:\OSGeo4W\bin\ffmpeg.exe",
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+    ]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return None
 
 
 def _sanitize_video_filename(raw_name):
@@ -3725,8 +3749,52 @@ class DashboardRequestHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "Incomplete upload"})
             return
 
-        print(f"[Dashboard Server] Video enregistree : {out_path} ({written} octets)", flush=True)
-        self._send_json(200, {"ok": True, "name": safe_name, "path": out_path, "size": written})
+        print(f"[Dashboard Server] Video recue : {out_path} ({written} octets)", flush=True)
+        final_name = safe_name
+        final_path = out_path
+        final_size = written
+        converted_mp4 = False
+
+        if safe_name.lower().endswith(".webm"):
+            ff_exe = _find_ffmpeg()
+            if ff_exe:
+                mp4_name = os.path.splitext(safe_name)[0] + ".mp4"
+                mp4_path = os.path.join(SERVE_DIR, mp4_name)
+                cmd = [
+                    ff_exe, "-y", "-fflags", "+genpts", "-i", out_path,
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-movflags", "+faststart", mp4_path,
+                ]
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        timeout=300,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if proc.returncode == 0 and os.path.isfile(mp4_path) and os.path.getsize(mp4_path) > 0:
+                        try:
+                            os.remove(out_path)
+                        except OSError:
+                            pass
+                        final_name = mp4_name
+                        final_path = mp4_path
+                        final_size = os.path.getsize(mp4_path)
+                        converted_mp4 = True
+                        print(f"[Dashboard Server] Converti en MP4 PowerPoint : {mp4_path} ({final_size} octets)", flush=True)
+                    else:
+                        print("[Dashboard Server] Avertissement ffmpeg, WebM conserve.", flush=True)
+                except Exception as exc:
+                    print(f"[Dashboard Server] Conversion MP4 ignoree ({exc}), WebM conserve.", flush=True)
+
+        self._send_json(200, {
+            "ok": True,
+            "name": final_name,
+            "path": final_path,
+            "size": final_size,
+            "converted_mp4": converted_mp4,
+        })
 
 
 def main():
@@ -3755,11 +3823,13 @@ if __name__ == "__main__":
 '''
 
 
-def write_local_server_launcher(out_dir):
+def write_local_server_launcher(out_dir, ffmpeg_exe=None):
     """Write _serve_dashboard.py and ouvrir_dashboard.bat alongside dashboard.html."""
     srv_path = os.path.join(out_dir, "_serve_dashboard.py")
+    ff_val = os.path.normpath(str(ffmpeg_exe)) if ffmpeg_exe else ""
+    srv_src = LOCAL_SERVER_SCRIPT_TEMPLATE.replace("__EMBEDDED_FFMPEG__", ff_val.replace("\\", "\\\\"))
     with open(srv_path, "w", encoding="utf-8") as fh:
-        fh.write(LOCAL_SERVER_SCRIPT_TEMPLATE)
+        fh.write(srv_src)
 
     py_exe = os.path.normpath(sys.executable) if sys.executable else ""
     bat_lines = [
@@ -3792,7 +3862,8 @@ def write_dashboard_files(
     out_dir, titre_evt, fps_defaut, bounds_wgs84, polygons, crs_epsg,
     frames_meta, templates_meta, temporal_layers, hyeto_dict, logo_file=None,
     standalone_html=True, rain_layers_meta=None, render_mode="png", webgl_data=None,
-    rain_bounds_wgs84=None, t0_utc_sec=None, radar_ext_data=None, gauges_data=None
+    rain_bounds_wgs84=None, t0_utc_sec=None, radar_ext_data=None, gauges_data=None,
+    ffmpeg_exe=None
 ):
     """Write standalone dashboard.html or linked files supporting PNG and WebGL modes."""
     os.makedirs(out_dir, exist_ok=True)
@@ -3824,8 +3895,6 @@ def write_dashboard_files(
     if render_mode == "webgl" and webgl_data is not None:
         payload["webgl"] = webgl_data
 
-    write_local_server_launcher(out_dir)
-
     if standalone_html:
         frames_b64 = {}
         if render_mode != "webgl":
@@ -3843,7 +3912,7 @@ def write_dashboard_files(
     html_text = DASHBOARD_HTML_TEMPLATE.replace("__PAGE_TITLE__", html.escape(first_line))
     html_path = os.path.join(out_dir, "dashboard.html")
 
-    write_local_server_launcher(out_dir)
+    write_local_server_launcher(out_dir, ffmpeg_exe=ffmpeg_exe)
 
     if standalone_html:
         raw_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
@@ -4334,6 +4403,7 @@ def main():
         t0_utc_sec=t0_utc_sec,
         radar_ext_data=radar_ext_data,
         gauges_data=gauges_data,
+        ffmpeg_exe=cfg.get("ffmpeg_exe"),
     )
     print(f"[Python] Dashboard ({mode_rendu}) genere : {html_path} ({len(frames_meta)} pas)", flush=True)
     print(f"[Python] Lanceur local (export video direct dans le dossier) : {os.path.join(out_dir, 'ouvrir_dashboard.bat')}", flush=True)
