@@ -1639,8 +1639,17 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     return L.tileLayer(url, opts);
   }
 
+  function getVisibleKeys() {
+    return tplKeys.filter((k) => {
+      const p = document.getElementById("pane_" + k);
+      return p && !p.classList.contains("hidden");
+    });
+  }
+
   function syncFrom(srcKey) {
     if (syncLock || !maps[srcKey]) return;
+    const srcPane = document.getElementById("pane_" + srcKey);
+    if (srcPane && srcPane.classList.contains("hidden")) return;
     syncLock = true;
     try {
       const c = maps[srcKey].getCenter();
@@ -2250,6 +2259,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   document.querySelectorAll("[data-view]").forEach((btn) => {
     btn.onclick = () => {
+      const prevVisKey = getVisibleKeys()[0] || tplKeys[0];
       document.querySelectorAll("[data-view]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const v = btn.getAttribute("data-view");
@@ -2265,22 +2275,32 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         } finally {
           syncLock = false;
         }
-        const visKey = (v === "both" ? tplKeys[0] : v);
+        const visKey = (v === "both" ? prevVisKey : v);
         syncFrom(visKey);
-        if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
+        if (isWebGL) getVisibleKeys().forEach((k) => drawWebGL(k));
       }, 60);
     };
   });
 
   document.getElementById("btnFitZoom").onclick = () => {
+    const visKeys = getVisibleKeys();
+    const refKey = visKeys[0] || tplKeys[0];
+    if (!refKey || !maps[refKey]) return;
     syncLock = true;
     try {
-      tplKeys.forEach((k) => maps[k].fitBounds(mapBounds, { animate: false }));
+      visKeys.forEach((k) => maps[k].invalidateSize({ animate: false }));
+      maps[refKey].fitBounds(mapBounds, { animate: false, padding: [18, 18] });
+      const c = maps[refKey].getCenter();
+      const z = maps[refKey].getZoom();
+      tplKeys.forEach((k) => {
+        if (k !== refKey && maps[k]) {
+          maps[k].setView(c, z, { animate: false, noMoveStart: true });
+        }
+      });
     } finally {
       syncLock = false;
     }
-    syncFrom(tplKeys[0]);
-    if (isWebGL) tplKeys.forEach((k) => drawWebGL(k));
+    if (isWebGL) visKeys.forEach((k) => drawWebGL(k));
   };
 
   const drawer = document.getElementById("intervDrawer");
