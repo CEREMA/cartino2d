@@ -5,10 +5,13 @@ import argparse
 import os
 import sys
 import numpy as np
-from PIL import Image
 from scipy import spatial
 
-Image.MAX_IMAGE_PIXELS = None
+try:
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+except ImportError:
+    Image = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mesh_utils import read_grd, write_grd
@@ -136,8 +139,8 @@ def _interp_points_array(pts_data, m_x, m_y, neighbours, use_gpu=True):
     return m_z
 
 
-def _read_geotiff(tif_path):
-    """Lit un GeoTIFF 2D et retourne (arr_f64, x_ul, y_ul, dx, dy, nodata)."""
+def _read_geotiff_tags_pil(tif_path):
+    """Extrait (dx, dy, x_ul, y_ul, nodata) depuis les tags GeoTIFF via PIL."""
     with Image.open(tif_path) as im:
         tags = im.tag_v2
         scale = tags.get(33550)   # ModelPixelScaleTag (dx, dy, dz)
@@ -154,6 +157,76 @@ def _read_geotiff(tif_path):
             s = str(nodata_raw).strip().rstrip("\x00")
             if s:
                 nodata = float(s)
+    return dx, dy, x_ul, y_ul, nodata
+
+
+def _read_geotiff(tif_path):
+    """Lit un GeoTIFF 2D (y compris sparse/LZW) via rasterio, GDAL, tifffile ou PIL."""
+    # 1. rasterio (gere nativement sparse, LZW, BigTIFF, tuiles)
+    try:
+        import rasterio
+        with rasterio.open(tif_path) as ds:
+            arr = ds.read(1).astype(np.float64)
+            tr = ds.transform
+            x_ul = float(tr.c)
+            y_ul = float(tr.f)
+            dx = float(tr.a)
+            dy = float(-tr.e)
+            nodata = float(ds.nodata) if ds.nodata is not None else None
+        return arr, x_ul, y_ul, dx, dy, nodata
+    except ImportError:
+        pass
+
+    # 2. osgeo.gdal
+    try:
+        from osgeo import gdal
+        ds = gdal.Open(tif_path, gdal.GA_ReadOnly)
+        if ds is not None:
+            try:
+                band = ds.GetRasterBand(1)
+                arr = band.ReadAsArray().astype(np.float64)
+                gt = ds.GetGeoTransform()
+                x_ul = float(gt[0])
+                y_ul = float(gt[3])
+                dx = float(gt[1])
+                dy = float(-gt[5])
+                nd = band.GetNoDataValue()
+                nodata = float(nd) if nd is not None else None
+                return arr, x_ul, y_ul, dx, dy, nodata
+            finally:
+                ds = None
+    except ImportError:
+        pass
+
+    # 3. tifffile + tags GeoTIFF
+    try:
+        import tifffile
+        with tifffile.TiffFile(tif_path) as tf:
+            arr = tf.asarray().astype(np.float64)
+            if arr.ndim == 3:
+                arr = arr[0]
+            page = tf.pages[0]
+            tags = page.tags
+            scale = tags["ModelPixelScaleTag"].value
+            tie = tags["ModelTiepointTag"].value
+            dx = float(scale[0])
+            dy = float(scale[1])
+            x_ul = float(tie[3]) - float(tie[0]) * dx
+            y_ul = float(tie[4]) + float(tie[1]) * dy
+            nodata = None
+            if "GDAL_NODATA" in tags:
+                s = str(tags["GDAL_NODATA"].value).strip().rstrip("\x00")
+                if s:
+                    nodata = float(s)
+        return arr, x_ul, y_ul, dx, dy, nodata
+    except ImportError:
+        pass
+
+    # 4. PIL (repli final pour TIFF simples non-sparse)
+    if Image is None:
+        raise ImportError("Aucun lecteur GeoTIFF disponible (rasterio, gdal, tifffile ou PIL).")
+    dx, dy, x_ul, y_ul, nodata = _read_geotiff_tags_pil(tif_path)
+    with Image.open(tif_path) as im:
         arr = np.asarray(im, dtype=np.float64)
     return arr, x_ul, y_ul, dx, dy, nodata
 
