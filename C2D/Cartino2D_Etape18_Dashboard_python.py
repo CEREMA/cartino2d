@@ -1109,9 +1109,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <span class="tb-label">Fond :</span>
       <select id="basemapSelect">
         <option value="ign_ortho" selected>IGN Ortho 20 cm</option>
-        <option value="ign_plan_hd">Plan IGN HD</option>
         <option value="ign_plan">Plan IGN v2</option>
-        <option value="osm">OpenStreetMap</option>
+        <option value="ign_lidar_hd">MNT LiDAR HD (Ombrage IGN)</option>
         <option value="none">Fond blanc (hors-ligne)</option>
       </select>
       <button class="tb-btn active" id="btnBasemapBW" title="Basculer Noir &amp; Blanc / Couleur">N&amp;B</button>
@@ -1593,9 +1592,8 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   const TILE_URLS = {
     ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
-    ign_plan_hd: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
     ign_plan: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
-    osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    ign_lidar_hd: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.SHADOW&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png"
   };
 
   const mapBounds = L.latLngBounds(D.bounds_wgs84[0], D.bounds_wgs84[1]);
@@ -1631,13 +1629,12 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     if (key === "none") return null;
     const url = TILE_URLS[key] || TILE_URLS.ign_ortho;
     const opts = {
-      maxNativeZoom: 19,
-      maxZoom: key === "ign_plan_hd" || key === "ign_ortho" ? 21 : 20,
+      maxNativeZoom: key === "ign_lidar_hd" ? 18 : 19,
+      maxZoom: 21,
       opacity: basemapOpacity,
       crossOrigin: "anonymous",
-      attribution: key.startsWith("ign") ? "IGN" : "OSM"
+      attribution: "IGN"
     };
-    if (key === "ign_plan_hd") opts.detectRetina = true;
     return L.tileLayer(url, opts);
   }
 
