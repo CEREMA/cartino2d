@@ -942,7 +942,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     border-bottom: 2px solid #cbd5e1; min-height: 58px; gap: 12px; z-index: 1000;
   }
   .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 140px; }
-  .topbar-logo { max-height: 44px; width: auto; object-fit: contain; }
+  .topbar-logo { max-height: 44px; width: auto; object-fit: contain; flex-shrink: 0; }
   .topbar-title { text-align: center; font-weight: 700; font-size: 13px; line-height: 1.25; white-space: pre-line; flex: 1; }
   .topbar-right { display: flex; align-items: center; gap: 10px; }
   .time-badge {
@@ -1340,6 +1340,25 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   const D = window.DASHBOARD_DATA;
   if (!D) { alert("Donnees dashboard introuvables"); return; }
 
+  function computeEqualAreaLogoSize(natW, natH, targetArea = 1900, minH = 22, maxH = 44, maxW = 140) {
+    if (!natW || !natH || natW <= 0 || natH <= 0) return { w: 40, h: 40 };
+    const ar = natW / natH;
+    let h = Math.sqrt(targetArea / ar);
+    h = Math.max(minH, Math.min(maxH, h));
+    let w = h * ar;
+    if (w > maxW) {
+      w = maxW;
+      h = w / ar;
+    }
+    return { w, h };
+  }
+  function applyLogoSize(el) {
+    if (!el || !el.naturalWidth || !el.naturalHeight) return;
+    const s = computeEqualAreaLogoSize(el.naturalWidth, el.naturalHeight);
+    el.style.width = s.w.toFixed(1) + "px";
+    el.style.height = s.h.toFixed(1) + "px";
+  }
+
   document.getElementById("evtTitle").textContent = D.titre_evt || "Cartino2D Dashboard";
   const logoUris = (Array.isArray(D.logo_data_uris) && D.logo_data_uris.length)
     ? D.logo_data_uris
@@ -1349,8 +1368,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     if (!uri) continue;
     const img = document.createElement("img");
     img.className = "topbar-logo";
+    img.addEventListener("load", () => applyLogoSize(img));
     img.src = uri;
     logoWrapEl.appendChild(img);
+    if (img.complete && img.naturalWidth > 0) applyLogoSize(img);
   }
 
   const tplKeys = Object.keys(D.templates);
@@ -2927,9 +2948,11 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const maxLogoRight = logW * 0.34;
     document.querySelectorAll("#logoWrap img").forEach((logoImg) => {
       if (!isImageOriginClean(logoImg) || !logoImg.naturalHeight) return;
-      const lh = 40, lw = (logoImg.naturalWidth / logoImg.naturalHeight) * lh;
+      const sz = computeEqualAreaLogoSize(logoImg.naturalWidth, logoImg.naturalHeight);
+      const lw = sz.w, lh = sz.h;
+      const ly = Math.round((topH - lh) * 0.5);
       if (curLogoX + lw > maxLogoRight && curLogoX > 12) return;
-      try { ctx.drawImage(logoImg, curLogoX, 8, lw, lh); } catch (e) {}
+      try { ctx.drawImage(logoImg, curLogoX, ly, lw, lh); } catch (e) {}
       curLogoX += lw + 12;
     });
     const titleLines = String(D.titre_evt || "Cartino2D").split("\\n").slice(0, 3);
