@@ -2457,7 +2457,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       const lh = 40, lw = (logoImg.naturalWidth / logoImg.naturalHeight) * lh;
       try { ctx.drawImage(logoImg, 12, 8, lw, lh); } catch (e) {}
     }
-    const titleLines = String(D.titre_evt || "Cartino2D").split("\n").slice(0, 3);
+    const titleLines = String(D.titre_evt || "Cartino2D").split("\\n").slice(0, 3);
     ctx.fillStyle = "#0f172a"; ctx.font = "bold 12px sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     titleLines.forEach((ln, li) => {
