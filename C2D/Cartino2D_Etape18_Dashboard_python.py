@@ -1209,6 +1209,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="export-progress-wrap"><div class="export-progress-bar" id="videoExportProgress"></div></div>
     <div id="videoExportStatus" style="font-size:11px; color:var(--accent);">Pret</div>
+    <a id="videoDownloadLink" class="tb-btn active" style="display:none;text-align:center;text-decoration:none;" download>Telecharger la video</a>
     <div class="tb-group" style="justify-content:flex-end;">
       <button class="tb-btn" id="btnCancelVideoExport" style="display:none;">Annuler</button>
       <button class="tb-btn active" id="btnStartVideoExport">Demarrer export</button>
@@ -1308,6 +1309,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   let winEndIdx = Math.max(0, D.frames.length - 1);
   let videoExportCancel = false;
   let videoExportRunning = false;
+  let lastExportUrl = null;
 
   const fmtUtc = new Intl.DateTimeFormat("fr-FR", {
     timeZone: "UTC", day: "2-digit", month: "2-digit", year: "numeric",
@@ -2601,6 +2603,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const btnCancel = document.getElementById("btnCancelVideoExport");
     const statusEl = document.getElementById("videoExportStatus");
     const progEl = document.getElementById("videoExportProgress");
+    const dlLink = document.getElementById("videoDownloadLink");
+    if (dlLink) dlLink.style.display = "none";
+    if (lastExportUrl) { URL.revokeObjectURL(lastExportUrl); lastExportUrl = null; }
+    progEl.style.width = "0%";
     btnStart.disabled = true; btnCancel.style.display = "inline-block";
 
     const exportFps = Math.max(1, parseInt(document.getElementById("exportFpsSelect").value, 10) || 5);
@@ -2612,11 +2618,10 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     compCvs.width = outW; compCvs.height = outH;
 
     const mimeCandidates = [
-      "video/mp4;codecs=avc1.42E01E",
-      "video/mp4",
       "video/webm;codecs=vp9",
       "video/webm;codecs=vp8",
-      "video/webm"
+      "video/webm",
+      "video/mp4"
     ];
     let chosenMime = "";
     for (const mc of mimeCandidates) {
@@ -2625,16 +2630,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     const ext = chosenMime.includes("mp4") ? "mp4" : "webm";
     const stream = compCvs.captureStream(exportFps);
     const chunks = [];
+    let recError = null;
     const rec = new MediaRecorder(stream, chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 } : undefined);
     rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    rec.onerror = (ev) => {
+      recError = (ev && ev.error && ev.error.message) || "Erreur MediaRecorder";
+      statusEl.textContent = "Erreur : " + recError;
+    };
     const stoppedPromise = new Promise((res) => { rec.onstop = res; });
 
-    rec.start();
+    rec.start(1000);
     const total = Math.max(1, winEndIdx - winStartIdx + 1);
     const frameWaitMs = Math.max(40, Math.round(1000 / exportFps));
     try {
       for (let fi = winStartIdx; fi <= winEndIdx; fi++) {
-        if (videoExportCancel) break;
+        if (videoExportCancel || recError) break;
         await setFrame(fi);
         await nextAnimFrame();
         await nextAnimFrame();
@@ -2645,24 +2655,28 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         await waitMs(frameWaitMs);
       }
     } finally {
-      rec.stop();
+      try { if (rec.state !== "inactive") rec.stop(); } catch (e) {}
       await stoppedPromise;
       videoExportRunning = false;
       btnStart.disabled = false;
       btnCancel.style.display = "none";
-      if (!videoExportCancel && chunks.length) {
+      if (!videoExportCancel && !recError && chunks.length) {
         const blob = new Blob(chunks, { type: chosenMime || ("video/" + ext) });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "cartino2d_dashboard." + ext;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-        statusEl.textContent = "Termine (" + ext.toUpperCase() + " telecharge)";
+        lastExportUrl = URL.createObjectURL(blob);
+        const fname = "cartino2d_dashboard." + ext;
+        if (dlLink) {
+          dlLink.href = lastExportUrl;
+          dlLink.download = fname;
+          dlLink.textContent = "Telecharger " + fname + " (" + (blob.size / 1048576).toFixed(1) + " Mo)";
+          dlLink.style.display = "inline-block";
+          dlLink.click();
+        }
+        statusEl.textContent = "Termine (" + fname + ", " + (blob.size / 1048576).toFixed(1) + " Mo)";
+      } else if (recError) {
+        statusEl.textContent = "Erreur export : " + recError;
+        progEl.style.width = "0%";
       } else {
-        statusEl.textContent = videoExportCancel ? "Export annule" : "Aucune image capturee";
+        statusEl.textContent = videoExportCancel ? "Export annule" : "Aucune image capturee (chunks=0)";
         progEl.style.width = "0%";
       }
     }
