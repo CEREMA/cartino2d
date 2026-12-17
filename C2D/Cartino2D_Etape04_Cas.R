@@ -492,7 +492,7 @@ Etape4_Cas_Hyeto=function(dsnlayerC,nom_Cas,dsnPluie,contour)
         # if ((regexpr("T0100an",Nom_Ent)>-1)  || (regexpr("T0010an",Nom_Ent)>-1) || (regexpr("TPM2006",Nom_Ent)>-1))
         # 10 et 100 on garde la dynamique VARIABLES FOR GRAPHIC PRINTOUTS =U,V,B,H,Z,M,F,Q,MAXZ,TMXZ,MAXV 
         GPP=round(contour$PRINTPERIO*60/contour$TIME_STEP)
-        VGP="U,V,B,H,Z,M,F,Q,MAXZ,TMXZ,MAXV,TMXV"
+        VGP="B,H,Z,Q,MAXZ,TMXZ,MAXV,TMXV"
       }else if(contour$PRINTPERIO==-1){
         # reste que les données aggregées VARIABLES FOR GRAPHIC PRINTOUTS =B,MAXZ,TMXZ,MAXV pour tous sauf 10 et 100
         GPP=round(DUREE*3600/contour$TIME_STEP)
