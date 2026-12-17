@@ -185,10 +185,13 @@ Etape18_Dashboard <- function(res_file, dsnlayerC = dirname(res_file), contour =
     n_workers           = if (is.null(params$VH_n_workers)) NULL else as.integer(params$VH_n_workers),
     templates           = templates_resolved,
     couches_temporelles = params$VH_couches_temporelles,
-    radar_ext_path      = params$VH_radar_ext_path,
-    radar_buffer_km     = as.numeric(params$VH_radar_buffer_km),
-    radar_palette       = params$VH_radar_palette,
-    pluvios_sources     = params$VH_pluvios_sources
+    radar_ext_path        = params$VH_radar_ext_path,
+    radar_buffer_km       = as.numeric(params$VH_radar_buffer_km),
+    radar_palette         = params$VH_radar_palette,
+    pluvios_sources       = params$VH_pluvios_sources,
+    auto_download_mf_6min = isTRUE(params$VH_auto_download_mf_6min),
+    meteo_cache_dir       = if (!is.null(params$VH_meteo_cache_dir) && nzchar(params$VH_meteo_cache_dir)) normalizePath(params$VH_meteo_cache_dir, winslash = "/", mustWork = FALSE) else file.path(normalizePath(dsnlayerC, winslash = "/", mustWork = FALSE), "_Cache_Meteo"),
+    infoclimat_api_key    = params$VH_infoclimat_api_key
   )
 
   cfg_path  <- c2d_dash_write_config(cfg, out_dir)

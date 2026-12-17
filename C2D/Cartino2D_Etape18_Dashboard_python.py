@@ -19,7 +19,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from Cartino2D_Etape18_RainObs_python import prepare_external_radar, prepare_rain_gauges
+from Cartino2D_Etape18_RainObs_python import (
+    auto_download_infoclimat_stations,
+    auto_download_mf_6min,
+    prepare_external_radar,
+    prepare_rain_gauges,
+)
 from Cartino2D_Etape17_Video_python import (
     apply_etape8_antihole,
     build_meteo_france_style,
@@ -4262,10 +4267,36 @@ def main():
                 flush=True,
             )
 
+    all_pluvio_sources = list(cfg.get("pluvios_sources") or [])
+    cache_dir = cfg.get("meteo_cache_dir") or os.path.join(out_dir, "_Cache_Meteo")
+    if cfg.get("auto_download_mf_6min", True):
+        all_pluvio_sources.extend(
+            auto_download_mf_6min(
+                basin_bounds_crs=bounds_src,
+                crs_epsg=crs_epsg,
+                t0_utc_sec=t0_utc_sec,
+                t_end_utc_sec=t_end_utc_sec,
+                cache_dir=cache_dir,
+                buffer_km=radar_buf_km,
+            )
+        )
+    if cfg.get("infoclimat_api_key"):
+        all_pluvio_sources.extend(
+            auto_download_infoclimat_stations(
+                basin_bounds_crs=bounds_src,
+                crs_epsg=crs_epsg,
+                t0_utc_sec=t0_utc_sec,
+                t_end_utc_sec=t_end_utc_sec,
+                api_key=cfg.get("infoclimat_api_key"),
+                cache_dir=cache_dir,
+                buffer_km=radar_buf_km,
+            )
+        )
+
     gauges_data = None
-    if cfg.get("pluvios_sources"):
+    if all_pluvio_sources:
         gauges_data = prepare_rain_gauges(
-            pluvio_sources=cfg.get("pluvios_sources"),
+            pluvio_sources=all_pluvio_sources,
             basin_bounds_crs=bounds_src,
             crs_epsg=crs_epsg,
             buffer_km=radar_buf_km,

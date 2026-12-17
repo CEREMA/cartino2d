@@ -109,6 +109,9 @@ VH_pluvios_sources <- list(
   # list(path = "D:/Pluvios/EDF_stations.csv", source = "EDF", tz = "Europe/Paris"),
   # list(path = "D:/Pluvios/Netatmo_export.json", source = "Netatmo", tz = "UTC")
 )
+VH_auto_download_mf_6min <- TRUE  # Telecharge auto les CSV.GZ Meteo-France 6 min (data.gouv.fr, sans cle)
+VH_meteo_cache_dir       <- NULL  # Cache local (NULL = <dossier secteur>/_Cache_Meteo)
+VH_infoclimat_api_key    <- NULL  # Cle API Infoclimat Open Data (optionnelle, pour stations StatIC)
 
 # --------------------------------------------------------------------------------------------------------------------
 # 7. PERFORMANCE & EXECUTION

@@ -4,11 +4,17 @@ import csv
 from datetime import datetime, timedelta, timezone
 import glob
 import gzip
+import hashlib
 import json
 import math
 import os
 import re
+import shutil
 import statistics
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import numpy as np
 from PIL import Image
@@ -782,3 +788,262 @@ def prepare_rain_gauges(
         json.dump(result, fh, ensure_ascii=False)
     result["index_file"] = "rain_obs_index.json"
     return result
+
+
+GEO_API_COMMUNES_URL = "https://geo.api.gouv.fr/communes"
+DATAGOUV_MF_6MIN_DATASET_URL = "https://www.data.gouv.fr/api/1/datasets/donnees-climatologiques-de-base-6-minutes/"
+INFOCLIMAT_OPENDATA_URL = "https://www.infoclimat.fr/opendata/"
+
+
+def _http_get_json(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": "Cartino2D/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _http_download_file(url, dest_path, timeout=30):
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    tmp_path = dest_path + ".tmp"
+    req = urllib.request.Request(url, headers={"User-Agent": "Cartino2D/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as fh:
+        shutil.copyfileobj(resp, fh)
+    os.replace(tmp_path, dest_path)
+
+
+def detect_departements_for_bounds(basin_bounds_crs, crs_epsg, buffer_km=50.0, timeout=10):
+    """Detecter les codes departements couvrant l'emprise etendue via geo.api.gouv.fr."""
+    xmin, xmax, ymin, ymax = [float(v) for v in basin_bounds_crs]
+    buf_m = max(0.0, float(buffer_km)) * 1000.0
+    xs_grid = np.linspace(xmin - buf_m, xmax + buf_m, 3)
+    ys_grid = np.linspace(ymin - buf_m, ymax + buf_m, 3)
+    gx, gy = np.meshgrid(xs_grid, ys_grid)
+    tr = Transformer.from_crs(f"EPSG:{int(crs_epsg)}", "EPSG:4326", always_xy=True)
+    lons, lats = tr.transform(gx.ravel(), gy.ravel())
+
+    depts = set()
+    for lon, lat in zip(lons, lats):
+        url = (
+            f"{GEO_API_COMMUNES_URL}?lat={float(lat):.5f}&lon={float(lon):.5f}"
+            "&fields=codeDepartement&format=json&geometry=centre"
+        )
+        try:
+            items = _http_get_json(url, timeout=timeout)
+            if isinstance(items, list):
+                for it in items:
+                    code = str(it.get("codeDepartement") or "").strip().upper()
+                    if code:
+                        depts.add(code.zfill(2) if code.isdigit() and len(code) < 2 else code)
+        except Exception:
+            continue
+    return sorted(depts)
+
+
+def _match_mf_resource(res, dept_set, y_start, y_end):
+    """Verifier si une ressource data.gouv.fr MF 6min couvre un departement et la plage d'annees."""
+    title = str(res.get("title") or "")
+    url = str(res.get("url") or res.get("latest") or "")
+    fmt = str(res.get("format") or "").lower()
+    if not url or not (url.lower().endswith(".csv.gz") or "csv" in fmt):
+        return False
+
+    blob = f"{title} {os.path.basename(url.split('?')[0])}"
+    m_dept = re.search(
+        r"(?:departement[_-]|MIN_departement[_-]|MN[_-])0*([0-9]{1,3}|2[AB])(?:[_.-]|$)",
+        blob,
+        re.IGNORECASE,
+    )
+    if not m_dept:
+        return False
+    dept_code = m_dept.group(1).upper()
+    if dept_code.isdigit() and len(dept_code) < 2:
+        dept_code = dept_code.zfill(2)
+    if dept_code not in dept_set:
+        return False
+
+    # Plage d'annees (ex. 2020-2029, 2025-2026, ou latest)
+    ranges = re.findall(r"(19\d{2}|20\d{2})\s*[-_]\s*(19\d{2}|20\d{2})", blob)
+    if ranges:
+        return any(int(r0) <= y_end and int(r1) >= y_start for r0, r1 in ranges)
+    if "latest" in blob.lower():
+        cur_y = datetime.now(timezone.utc).year
+        return (cur_y - 2) <= y_end and y_start <= (cur_y + 1)
+    years = [int(y) for y in re.findall(r"(19\d{2}|20\d{2})", blob)]
+    if years:
+        return min(years) <= y_end and max(years) >= y_start
+    return True
+
+
+def auto_download_mf_6min(
+    basin_bounds_crs,
+    crs_epsg,
+    t0_utc_sec,
+    t_end_utc_sec,
+    cache_dir,
+    buffer_km=50.0,
+    timeout=30,
+):
+    """Telecharger automatiquement les CSV.GZ Meteo-France 6 min (data.gouv.fr) avec cache local."""
+    if t0_utc_sec is None or t_end_utc_sec is None or not cache_dir:
+        return []
+    now_sec = int(datetime.now(timezone.utc).timestamp())
+    if int(t0_utc_sec) > now_sec + 86400:
+        print(
+            f"[Python] Auto-download MF 6min ignore : date du .res ({_epoch_to_iso(t0_utc_sec)}) dans le futur.",
+            flush=True,
+        )
+        return []
+
+    depts = detect_departements_for_bounds(basin_bounds_crs, crs_epsg, buffer_km=buffer_km, timeout=10)
+    if not depts:
+        print("[Python] Auto-download MF 6min : aucun departement detecte (hors-ligne ?).", flush=True)
+        return []
+
+    dt_start = datetime.fromtimestamp(int(t0_utc_sec) - 7200, tz=timezone.utc)
+    dt_end = datetime.fromtimestamp(int(t_end_utc_sec) + 7200, tz=timezone.utc)
+    y_start, y_end = dt_start.year, dt_end.year
+    dept_set = set(depts)
+
+    os.makedirs(cache_dir, exist_ok=True)
+    cat_path = os.path.join(cache_dir, "mf_6min_catalog.json")
+    catalog = None
+    now_wall = time.time()
+    if os.path.exists(cat_path) and (now_wall - os.path.getmtime(cat_path)) < 86400:
+        try:
+            with open(cat_path, "r", encoding="utf-8") as fh:
+                catalog = json.load(fh)
+        except Exception:
+            catalog = None
+
+    if catalog is None:
+        try:
+            catalog = _http_get_json(DATAGOUV_MF_6MIN_DATASET_URL, timeout=timeout)
+            with open(cat_path, "w", encoding="utf-8") as fh:
+                json.dump(catalog, fh)
+        except Exception as exc:
+            print(f"[Python] Auto-download MF 6min impossible (catalogue data.gouv.fr) : {exc}", flush=True)
+            return []
+
+    resources = catalog.get("resources") if isinstance(catalog, dict) else []
+    selected = [r for r in (resources or []) if _match_mf_resource(r, dept_set, y_start, y_end)]
+    if not selected:
+        print(
+            f"[Python] Auto-download MF 6min : aucune archive pour dept={depts} annees={y_start}-{y_end}.",
+            flush=True,
+        )
+        return []
+
+    mf_dir = os.path.join(cache_dir, "mf_6min")
+    os.makedirs(mf_dir, exist_ok=True)
+    sources = []
+    for res in selected:
+        url = str(res.get("url") or res.get("latest") or "").strip()
+        if not url:
+            continue
+        fname = os.path.basename(url.split("?")[0]) or f"mf_{hashlib.md5(url.encode('utf-8')).hexdigest()[:10]}.csv.gz"
+        local_path = os.path.join(mf_dir, fname)
+        is_latest = "latest" in fname.lower()
+        need_dl = (not os.path.exists(local_path)) or (
+            is_latest and (now_wall - os.path.getmtime(local_path)) >= 86400
+        )
+        if need_dl:
+            try:
+                print(f"[Python] Telechargement MF 6min : {fname} ...", flush=True)
+                _http_download_file(url, local_path, timeout=max(timeout, 60))
+            except Exception as exc:
+                print(f"[Python] Echec telechargement {fname} : {exc}", flush=True)
+                continue
+        if os.path.exists(local_path):
+            sources.append({"path": local_path, "source": "MF", "tz": "UTC"})
+
+    if sources:
+        print(
+            f"[Python] MF 6min pret : {len(sources)} fichier(s) pour dept={','.join(depts)} ({y_start}-{y_end})",
+            flush=True,
+        )
+    return sources
+
+
+def auto_download_infoclimat_stations(
+    basin_bounds_crs,
+    crs_epsg,
+    t0_utc_sec,
+    t_end_utc_sec,
+    api_key,
+    cache_dir,
+    buffer_km=50.0,
+    timeout=20,
+):
+    """Telecharger les stations Infoclimat (StatIC) si une cle API est fournie."""
+    token = str(api_key or "").strip()
+    if not token or t0_utc_sec is None or t_end_utc_sec is None or not cache_dir:
+        return []
+    now_sec = int(datetime.now(timezone.utc).timestamp())
+    if int(t0_utc_sec) > now_sec + 86400:
+        return []
+
+    mx_min, mx_max, my_min, my_max = _compute_extended_mercator_bounds(
+        basin_bounds_crs, crs_epsg, buffer_km=buffer_km
+    )
+    tr_wgs = Transformer.from_crs("EPSG:3857", "EPSG:4326", always_xy=True)
+    lons, lats = tr_wgs.transform([mx_min, mx_max], [my_min, my_max])
+    lat_s, lat_n = float(lats[0]), float(lats[1])
+    lon_w, lon_e = float(lons[0]), float(lons[1])
+
+    dt0 = datetime.fromtimestamp(int(t0_utc_sec) - 3600, tz=timezone.utc)
+    dt1 = datetime.fromtimestamp(int(t_end_utc_sec) + 3600, tz=timezone.utc)
+    s_str = dt0.strftime("%Y-%m-%d %H:%M:%S")
+    e_str = dt1.strftime("%Y-%m-%d %H:%M:%S")
+
+    key_hash = hashlib.md5(
+        f"{lat_s:.3f}_{lon_w:.3f}_{lat_n:.3f}_{lon_e:.3f}_{s_str}_{e_str}".encode("utf-8")
+    ).hexdigest()[:12]
+    ic_dir = os.path.join(cache_dir, "infoclimat")
+    os.makedirs(ic_dir, exist_ok=True)
+    out_json = os.path.join(ic_dir, f"static_{key_hash}.json")
+
+    if not os.path.exists(out_json):
+        qs = (
+            f"?version=2&method=get&format=json"
+            f"&start={urllib.parse.quote(s_str)}&end={urllib.parse.quote(e_str)}"
+            f"&bounds={lat_s:.4f},{lon_w:.4f},{lat_n:.4f},{lon_e:.4f}"
+            f"&token={urllib.parse.quote(token)}"
+        )
+        try:
+            payload = _http_get_json(INFOCLIMAT_OPENDATA_URL + qs, timeout=timeout)
+        except Exception as exc:
+            print(f"[Python] Auto-download Infoclimat ignore : {exc}", flush=True)
+            return []
+
+        norm_rows = []
+        stations_meta = payload.get("stations") if isinstance(payload, dict) else {}
+        hourly_map = payload.get("hourly") if isinstance(payload, dict) else {}
+        if isinstance(hourly_map, dict) and isinstance(stations_meta, dict):
+            for sid, obs_list in hourly_map.items():
+                meta = stations_meta.get(sid) or {}
+                lat = _parse_coord_float(meta.get("latitude") or meta.get("lat"))
+                lon = _parse_coord_float(meta.get("longitude") or meta.get("lon"))
+                if lat is None or lon is None or not isinstance(obs_list, list):
+                    continue
+                nom = str(meta.get("name") or meta.get("nom") or sid)
+                for ob in obs_list:
+                    if not isinstance(ob, dict):
+                        continue
+                    t_sec = _parse_any_timestamp(ob.get("dh_utc") or ob.get("timestamp"), tz_name="UTC")
+                    if t_sec is None:
+                        continue
+                    r_val = _parse_rain_float(
+                        ob.get("pluie_1h") if "pluie_1h" in ob else ob.get("pluie")
+                    )
+                    norm_rows.append({
+                        "timestamp_utc": t_sec,
+                        "id": str(sid),
+                        "nom": nom,
+                        "source": "StatIC",
+                        "lat": lat,
+                        "lon": lon,
+                        "rain_mm": r_val,
+                    })
+        with open(out_json, "w", encoding="utf-8") as fh:
+            json.dump(norm_rows, fh, ensure_ascii=False)
+
+    return [{"path": out_json, "source": "StatIC", "tz": "UTC"}]
