@@ -1109,6 +1109,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <span class="tb-label">Fond :</span>
       <select id="basemapSelect">
         <option value="ign_ortho" selected>IGN Ortho 20 cm</option>
+        <option value="ign_plan_hd">Plan IGN HD (WMS)</option>
         <option value="ign_plan">Plan IGN v2</option>
         <option value="ign_lidar_hd">MNT LiDAR HD (Ombrage IGN)</option>
         <option value="none">Fond blanc (hors-ligne)</option>
@@ -1592,6 +1593,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   const TILE_URLS = {
     ign_ortho: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=HR.ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg",
+    ign_plan_hd: "https://data.geopf.fr/wms-r/wms",
     ign_plan: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
     ign_lidar_hd: "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.SHADOW&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png"
   };
@@ -1627,6 +1629,19 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   function makeTileLayer(key) {
     if (key === "none") return null;
+    if (key === "ign_plan_hd") {
+      return L.tileLayer.wms(TILE_URLS.ign_plan_hd, {
+        layers: "IGNF_PLAN-IGN-HD",
+        format: "image/png",
+        transparent: false,
+        version: "1.3.0",
+        styles: "",
+        maxZoom: 21,
+        opacity: basemapOpacity,
+        crossOrigin: "anonymous",
+        attribution: "IGN"
+      });
+    }
     const url = TILE_URLS[key] || TILE_URLS.ign_ortho;
     const opts = {
       maxNativeZoom: key === "ign_lidar_hd" ? 18 : 19,
