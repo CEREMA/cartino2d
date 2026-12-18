@@ -938,17 +938,21 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   .app { display: flex; flex-direction: column; height: 100vh; }
 
   .topbar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 6px 14px; background: #ffffff; color: #0f172a;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;
+    padding: 4px 14px; background: #ffffff; color: #0f172a;
     border-bottom: 2px solid #cbd5e1; min-height: 58px; gap: 12px; z-index: 1000;
   }
-  .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 140px; }
-  .topbar-logo { max-height: 44px; width: auto; object-fit: contain; flex-shrink: 0; }
-  .topbar-title { text-align: center; font-weight: 700; font-size: 13px; line-height: 1.25; white-space: pre-line; flex: 1; }
-  .topbar-right { display: flex; align-items: center; gap: 10px; }
+  .topbar-left { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-width: 0; }
+  .topbar-logo-primary { height: 50px; max-height: 50px; width: auto; max-width: 280px; object-fit: contain; flex-shrink: 0; display: block; }
+  .topbar-logo { max-height: 44px; width: auto; object-fit: contain; flex-shrink: 0; display: block; }
+  .topbar-title { text-align: center; font-weight: 700; font-size: 13px; line-height: 1.28; white-space: pre-line; padding: 0 8px; }
+  .topbar-right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; }
   .time-badge {
+    position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 860;
     font-family: "Consolas", monospace; font-size: 15px; font-weight: 700;
-    background: #0f172a; color: #f8fafc; padding: 5px 10px; border-radius: 6px;
+    background: rgba(15, 23, 42, 0.92); color: #f8fafc; padding: 5px 12px; border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.25); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+    white-space: nowrap; pointer-events: none;
   }
 
   .toolbar {
@@ -1122,9 +1126,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
   <header class="topbar">
     <div class="topbar-left" id="logoWrap"></div>
     <div class="topbar-title" id="evtTitle"></div>
-    <div class="topbar-right">
-      <div class="time-badge" id="timeDisplay">--/--/---- --:--</div>
-    </div>
+    <div class="topbar-right" id="logoWrapRight"></div>
   </header>
 
   <div class="toolbar">
@@ -1276,6 +1278,7 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
   <div class="workspace">
     <div class="maps-wrap" id="mapsWrap"></div>
+    <div class="time-badge" id="timeDisplay">--/--/---- --:--</div>
     <div class="rain-mini-card" id="rainMiniCard">
       <div class="rain-mini-hdr">
         <span class="rain-mini-title" id="rainMiniTitle">Pluie / Radar</span>
@@ -1365,15 +1368,22 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ? D.logo_data_uris
     : (D.logo_data_uri ? [D.logo_data_uri] : []);
   const logoWrapEl = document.getElementById("logoWrap");
-  for (const uri of logoUris) {
-    if (!uri) continue;
+  const logoWrapRightEl = document.getElementById("logoWrapRight");
+  const validLogos = logoUris.filter(Boolean);
+  validLogos.forEach((uri, idx) => {
     const img = document.createElement("img");
-    img.className = "topbar-logo";
-    img.addEventListener("load", () => applyLogoSize(img));
-    img.src = uri;
-    logoWrapEl.appendChild(img);
-    if (img.complete && img.naturalWidth > 0) applyLogoSize(img);
-  }
+    if (idx === 0) {
+      img.className = "topbar-logo-primary";
+      img.src = uri;
+      logoWrapEl.appendChild(img);
+    } else {
+      img.className = "topbar-logo";
+      img.addEventListener("load", () => applyLogoSize(img));
+      img.src = uri;
+      (logoWrapRightEl || logoWrapEl).appendChild(img);
+      if (img.complete && img.naturalWidth > 0) applyLogoSize(img);
+    }
+  });
 
   const tplKeys = Object.keys(D.templates);
   const rainKeys = Object.keys(D.rain_layers || {});
@@ -2945,29 +2955,46 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(0, topH); ctx.lineTo(logW, topH); ctx.stroke();
 
-    let curLogoX = 12;
-    const maxLogoRight = logW * 0.34;
-    document.querySelectorAll("#logoWrap img").forEach((logoImg) => {
-      if (!isImageOriginClean(logoImg) || !logoImg.naturalHeight) return;
-      const sz = computeEqualAreaLogoSize(logoImg.naturalWidth, logoImg.naturalHeight);
-      const lw = sz.w, lh = sz.h;
+    const maxPrimaryW = logW * 0.34;
+    const primaryLogoImg = document.querySelector("#logoWrap img");
+    if (primaryLogoImg && isImageOriginClean(primaryLogoImg) && primaryLogoImg.naturalHeight > 0) {
+      const ar = primaryLogoImg.naturalWidth / primaryLogoImg.naturalHeight;
+      let lh = topH - 6;
+      let lw = lh * ar;
+      if (lw > maxPrimaryW) {
+        lw = maxPrimaryW;
+        lh = lw / ar;
+      }
       const ly = Math.round((topH - lh) * 0.5);
-      if (curLogoX + lw > maxLogoRight && curLogoX > 12) return;
-      try { ctx.drawImage(logoImg, curLogoX, ly, lw, lh); } catch (e) {}
-      curLogoX += lw + 12;
-    });
+      try { ctx.drawImage(primaryLogoImg, 14, ly, lw, lh); } catch (e) {}
+    }
+
     const titleLines = String(D.titre_evt || "Cartino2D").split("\\n").slice(0, 3);
-    ctx.fillStyle = "#0f172a"; ctx.font = "bold 12px sans-serif";
+    ctx.fillStyle = "#0f172a"; ctx.font = "bold 13px sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     titleLines.forEach((ln, li) => {
-      const yPos = topH * 0.5 + (li - (titleLines.length - 1) * 0.5) * 15;
+      const yPos = topH * 0.5 + (li - (titleLines.length - 1) * 0.5) * 16;
       ctx.fillText(ln, logW * 0.5, yPos);
     });
-    const tTxt = document.getElementById("timeDisplay").textContent || "";
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(logW - 196, 12, 184, 32);
-    ctx.fillStyle = "#f8fafc"; ctx.font = "bold 13px Consolas, monospace";
-    ctx.textAlign = "center"; ctx.fillText(tTxt, logW - 104, 28);
+
+    const rightItems = [];
+    const maxRightSpan = logW * 0.36;
+    const logoGap = 12;
+    let totalRightW = 0;
+    document.querySelectorAll("#logoWrapRight img").forEach((logoImg) => {
+      if (!isImageOriginClean(logoImg) || !logoImg.naturalHeight) return;
+      const sz = computeEqualAreaLogoSize(logoImg.naturalWidth, logoImg.naturalHeight);
+      const nextW = totalRightW + (rightItems.length ? logoGap : 0) + sz.w;
+      if (rightItems.length > 0 && nextW > maxRightSpan) return;
+      rightItems.push({ img: logoImg, w: sz.w, h: sz.h });
+      totalRightW = nextW;
+    });
+    let curRightX = logW - 14 - totalRightW;
+    for (const item of rightItems) {
+      const ly = Math.round((topH - item.h) * 0.5);
+      try { ctx.drawImage(item.img, curRightX, ly, item.w, item.h); } catch (e) {}
+      curRightX += item.w + logoGap;
+    }
 
     // Map panes in logical workspace coordinates
     const visKeys = getVisibleKeys();
@@ -3260,6 +3287,41 @@ DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       } catch (e) {}
       ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1;
       ctx.strokeRect(hx, hy, hyR.width, hyR.height);
+    }
+
+    // Time badge floating inside map workspace
+    const tdEl = document.getElementById("timeDisplay");
+    if (tdEl) {
+      const tdR = tdEl.getBoundingClientRect();
+      const tTxt = tdEl.textContent || "";
+      if (tdR.width > 0 && tdR.height > 0 && tTxt) {
+        const tx = tdR.left - wsRect.left;
+        const ty = topH + (tdR.top - wsRect.top);
+        const tw = tdR.width;
+        const th = tdR.height;
+        const rad = Math.min(6, tw * 0.5, th * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(tx + rad, ty);
+        ctx.lineTo(tx + tw - rad, ty);
+        ctx.quadraticCurveTo(tx + tw, ty, tx + tw, ty + rad);
+        ctx.lineTo(tx + tw, ty + th - rad);
+        ctx.quadraticCurveTo(tx + tw, ty + th, tx + tw - rad, ty + th);
+        ctx.lineTo(tx + rad, ty + th);
+        ctx.quadraticCurveTo(tx, ty + th, tx, ty + th - rad);
+        ctx.lineTo(tx, ty + rad);
+        ctx.quadraticCurveTo(tx, ty, tx + rad, ty);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold 14px Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tTxt, tx + tw * 0.5, ty + th * 0.5);
+      }
     }
     ctx.restore();
   }
